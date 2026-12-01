@@ -1054,8 +1054,8 @@ router.get('/profile', protect, async (req, res) => {
   }
 });
 // Aliased route handlers
-router.put('/registrations/:regId/video', saveAthleteVideoHandler);
-router.put('/portal/registrations/:regId/video', saveAthleteVideoHandler);
+router.put('/registrations/:regId/video', protect, saveAthleteVideoHandler);
+router.put('/portal/registrations/:regId/video', protect, saveAthleteVideoHandler);
 
 // Video Upload via YouTube Data API v3 (Unlisted mode)
 router.post('/registrations/:regId/video-upload', protect, videoUpload.single('video'), videoController.uploadAthleteVideo);

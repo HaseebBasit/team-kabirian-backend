@@ -61,6 +61,22 @@ app.get('/api/v1/results', adminController.getPublicResults);
 app.post('/api/v1/results', protect, adminController.assignResult);
 app.put('/api/v1/results/:id/toggle-publish', protect, adminController.toggleResultPublish);
 
+// 4. Global JSON Error Handler (handles Multer upload limits/type errors cleanly)
+app.use((err, req, res, next) => {
+  if (!err) return next();
+  if (err.code === 'LIMIT_FILE_SIZE') {
+    return res.status(413).json({
+      success: false,
+      message: 'Video file size exceeds the 500MB limit.',
+    });
+  }
+  const statusCode = err.statusCode || err.status || (err.name === 'MulterError' ? 400 : 500);
+  return res.status(statusCode).json({
+    success: false,
+    message: err.message || 'Internal server error.',
+  });
+});
+
 const PORT = process.env.PORT || 5000;
 const server = app.listen(PORT, () => {
   console.log(`Backend server running on port ${PORT}`);

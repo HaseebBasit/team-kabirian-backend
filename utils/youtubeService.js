@@ -5,9 +5,9 @@ const fs = require('fs');
  * Creates authenticated OAuth2 client with refresh token.
  */
 function getOAuth2Client() {
-  const clientId = process.env.YT_CLIENT_ID;
-  const clientSecret = process.env.YT_CLIENT_SECRET;
-  const refreshToken = process.env.YT_REFRESH_TOKEN;
+  const clientId = (process.env.YT_CLIENT_ID || '').trim();
+  const clientSecret = (process.env.YT_CLIENT_SECRET || '').trim();
+  const refreshToken = (process.env.YT_REFRESH_TOKEN || '').trim();
 
   if (!clientId || !clientSecret || !refreshToken) {
     throw new Error('YouTube API credentials missing in environment variables (YT_CLIENT_ID, YT_CLIENT_SECRET, YT_REFRESH_TOKEN)');
@@ -74,21 +74,32 @@ async function uploadVideoToYouTube({ filePath, title, description }) {
   const auth = getOAuth2Client();
   const youtube = google.youtube({ version: 'v3', auth });
 
-  const res = await youtube.videos.insert({
-    part: 'snippet,status',
-    requestBody: {
-      snippet: {
-        title: title || 'Athlete Footage - Team Kabirians',
-        description: description || 'Team Kabirians Tournament Footage',
+  let res;
+  try {
+    res = await youtube.videos.insert({
+      part: 'snippet,status',
+      requestBody: {
+        snippet: {
+          title: title || 'Athlete Footage - Team Kabirians',
+          description: description || 'Team Kabirians Tournament Footage',
+        },
+        status: {
+          privacyStatus: 'unlisted',
+        },
       },
-      status: {
-        privacyStatus: 'unlisted',
+      media: {
+        body: fs.createReadStream(filePath),
       },
-    },
-    media: {
-      body: fs.createReadStream(filePath),
-    },
-  });
+    });
+  } catch (err) {
+    const errMsg = err?.response?.data?.error || err?.message || '';
+    if (String(errMsg).includes('invalid_grant')) {
+      throw new Error(
+        'YouTube OAuth refresh token (YT_REFRESH_TOKEN) is expired or revoked (invalid_grant). Please generate a fresh YT_REFRESH_TOKEN for YT_CLIENT_ID and update .env.'
+      );
+    }
+    throw err;
+  }
 
   const videoId = res.data?.id;
   if (!videoId) {

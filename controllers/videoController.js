@@ -34,9 +34,6 @@ exports.uploadAthleteVideo = async (req, res) => {
     const isRegUnlocked = Boolean(reg.isVideoUnlocked);
 
     if (!isEventUnlocked && !isRegUnlocked) {
-      if (tempFilePath && fs.existsSync(tempFilePath)) {
-        try { fs.unlinkSync(tempFilePath); } catch (e) {}
-      }
       return res.status(403).json({
         success: false,
         message: 'Online video submissions are currently locked by administration for this tournament.',
@@ -44,46 +41,7 @@ exports.uploadAthleteVideo = async (req, res) => {
       });
     }
 
-    let finalVideoUrl = '';
-    let finalYoutubeId = '';
-
-    // 1. If physical file was uploaded via Multer
-    if (tempFilePath) {
-      const cleanAthleteName = (athleteName || 'Athlete').trim();
-      const cleanCategory = (categoryName || 'Open Routine').trim();
-      const youtubeTitle = `${cleanAthleteName} - ${cleanCategory}`;
-      const youtubeDescription = 'Team Kabirians Tournament Footage';
-
-      // Upload to YouTube via Data API v3 (Unlisted)
-      const ytResult = await uploadVideoToYouTube({
-        filePath: tempFilePath,
-        title: youtubeTitle,
-        description: youtubeDescription,
-      });
-
-      finalYoutubeId = ytResult.videoId;
-      finalVideoUrl = ytResult.videoUrl;
-    } else {
-      // 2. If a video URL or YouTube link was provided
-      const inputUrl = (linkUrl || videoLink || '').trim();
-      if (!inputUrl) {
-        return res.status(400).json({
-          success: false,
-          message: 'Please provide either a video file or a video URL.',
-        });
-      }
-
-      const extractedId = extractYouTubeId(inputUrl);
-      if (extractedId) {
-        finalYoutubeId = extractedId;
-        finalVideoUrl = `https://www.youtube.com/watch?v=${extractedId}`;
-      } else {
-        finalVideoUrl = normalizeVideoUrl(inputUrl);
-        finalYoutubeId = '';
-      }
-    }
-
-    // 3. Strict Athlete Match & MongoDB Persistence
+    // 1. Strict Athlete Match BEFORE uploading to YouTube
     let targetAth = null;
     let matchedIndex = -1;
 
@@ -126,7 +84,48 @@ exports.uploadAthleteVideo = async (req, res) => {
       });
     }
 
-    // Update athlete fields strictly
+    let finalVideoUrl = '';
+    let finalYoutubeId = '';
+
+    // 2. If physical file was uploaded via Multer, upload to YouTube (Unlisted)
+    if (tempFilePath) {
+      const cleanAthleteName = (targetAth.name || athleteName || 'Athlete').trim();
+      const cleanCategory = (categoryName || targetAth.categoryName || targetAth.subCategory || 'Open Routine').trim();
+      const eventTitle = event?.title ? `${event.title} - ` : '';
+      const teamLabel = reg.teamName ? ` | Team: ${reg.teamName}` : '';
+      const youtubeTitle = `${cleanAthleteName} - ${cleanCategory}`.slice(0, 100);
+      const youtubeDescription = `${eventTitle}Team Kabirians Tournament Footage${teamLabel}`;
+
+      // Upload to YouTube via Data API v3 (Unlisted)
+      const ytResult = await uploadVideoToYouTube({
+        filePath: tempFilePath,
+        title: youtubeTitle,
+        description: youtubeDescription,
+      });
+
+      finalYoutubeId = ytResult.videoId;
+      finalVideoUrl = ytResult.videoUrl;
+    } else {
+      // 3. If a video URL or YouTube link was provided
+      const inputUrl = (linkUrl || videoLink || '').trim();
+      if (!inputUrl) {
+        return res.status(400).json({
+          success: false,
+          message: 'Please provide either a video file or a video URL.',
+        });
+      }
+
+      const extractedId = extractYouTubeId(inputUrl);
+      if (extractedId) {
+        finalYoutubeId = extractedId;
+        finalVideoUrl = `https://www.youtube.com/watch?v=${extractedId}`;
+      } else {
+        finalVideoUrl = normalizeVideoUrl(inputUrl);
+        finalYoutubeId = '';
+      }
+    }
+
+    // 4. MongoDB Persistence on matched athlete
     targetAth.videoUrl = finalVideoUrl;
     targetAth.submissionVideoUrl = finalVideoUrl;
     targetAth.youtubeUrl = finalVideoUrl;
@@ -147,6 +146,7 @@ exports.uploadAthleteVideo = async (req, res) => {
         athleteName: targetAth.name,
         videoUrl: finalVideoUrl,
         youtubeId: finalYoutubeId,
+        privacyStatus: finalYoutubeId ? 'unlisted' : 'external',
         videoStatus: 'submitted',
       },
     });
