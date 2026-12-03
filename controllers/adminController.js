@@ -4,6 +4,11 @@ const Category = require('../models/Category');
 const Registration = require('../models/Registration');
 const Notification = require('../models/Notification');
 const User = require('../models/User');
+const {
+  cleanStr,
+  findMatchedAthleteCategory,
+  getMatchedSubcategoryKey,
+} = require('../utils/categoryMatcher');
 
 // Safe Dynamic Result Model with strict: false (Prevents StrictModeError)
 const resultSchemaFields = {
@@ -287,16 +292,13 @@ exports.getEventCategories = async (req, res) => {
               ],
               registrationStatus: { $ne: 'draft' },
               paymentStatus: { $ne: 'unpaid' },
-              _discard: [
-              ],
             }
           : { registrationStatus: { $ne: 'draft' }, paymentStatus: { $ne: 'unpaid' } }
       ).lean(),
     ]);
 
-    const enrichedCategories = categories.map((cat, idx) => {
+    const enrichedCategories = categories.map((cat) => {
       const catIdStr = cat._id.toString();
-      const catNameLower = (cat.name || '').toLowerCase().trim();
 
       let matchingAthletes = [];
       const subCounts = {};
@@ -305,42 +307,13 @@ exports.getEventCategories = async (req, res) => {
         const athletesList = Array.isArray(reg.athletes) ? reg.athletes : [];
 
         athletesList.forEach((ath) => {
-          const rawCats = Array.isArray(ath.selectedCategories)
-            ? ath.selectedCategories
-            : Array.isArray(ath.categories)
-            ? ath.categories
-            : ath.category || ath.categoryId
-            ? [ath.category || ath.categoryId]
-            : [];
-
-          const matchedCatItem = rawCats.find((c) => {
-            const cid = extractIdStr(c);
-            const cname = typeof c === 'object' && c !== null ? (c.categoryName || c.name || c.title || '') : '';
-            return (
-              (cid && cid === catIdStr) ||
-              (cname && (cname.toLowerCase().trim() === catNameLower ||
-                         catNameLower.includes(cname.toLowerCase().trim()) ||
-                         cname.toLowerCase().trim().includes(catNameLower)))
-            );
-          });
-
-          const matchesCategory =
-            Boolean(matchedCatItem) ||
-            (ath.categoryName && (ath.categoryName.toLowerCase().trim() === catNameLower ||
-                                  catNameLower.includes(ath.categoryName.toLowerCase().trim()) ||
-                                  ath.categoryName.toLowerCase().trim().includes(catNameLower))) ||
-            categories.length === 1 ||
-            (rawCats.length === 0 && idx === 0);
-
-          if (matchesCategory) {
+          const matchedCatItem = findMatchedAthleteCategory(ath, catIdStr, cat.name, categories.length);
+          if (matchedCatItem) {
             matchingAthletes.push(ath);
-            const subKey = String(
-              (matchedCatItem && (matchedCatItem.subCategory || matchedCatItem.selectedSubcategory || matchedCatItem.division)) ||
-              ath.subCategory || ath.division || ath.subDivision || ath.belt || 'white'
-            )
-              .toLowerCase()
-              .trim();
-            subCounts[subKey] = (subCounts[subKey] || 0) + 1;
+            const subKey = getMatchedSubcategoryKey(ath, matchedCatItem);
+            if (subKey) {
+              subCounts[subKey] = (subCounts[subKey] || 0) + 1;
+            }
           }
         });
       });
@@ -351,7 +324,7 @@ exports.getEventCategories = async (req, res) => {
 
       const formattedSubDivisions = rawSubList.map((sub, sIdx) => {
         const subName = typeof sub === 'string' ? sub.trim() : (sub.name || sub.title || '').trim();
-        const sKey = subName.toLowerCase();
+        const sKey = cleanStr(subName);
         let count = subCounts[sKey] || 0;
 
         if (count === 0 && totalEnrolled > 0 && sIdx === 0 && Object.keys(subCounts).length === 0) {

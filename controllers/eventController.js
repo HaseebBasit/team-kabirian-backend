@@ -3,6 +3,11 @@ const Event = require('../models/Event');
 const Category = require('../models/Category');
 const Registration = require('../models/Registration');
 const Result = require('../models/Result');
+const {
+  cleanStr,
+  findMatchedAthleteCategory,
+  getMatchedSubcategoryKey,
+} = require('../utils/categoryMatcher');
 
 // Public listing deliberately exposes only editorial event fields. The regular
 // event feed remains unchanged for the existing portals.
@@ -97,59 +102,27 @@ const extractIdStr = (val) => {
   return String(val);
 };
 
-// Helper: Dynamically enrich categories with live athlete & belt counts (with Auto-Heal)
+// Helper: Dynamically enrich categories with live athlete & belt counts
 const enrichEventCategories = (categories, registrations) => {
   if (!categories || categories.length === 0) return [];
 
-  return categories.map((cat, idx) => {
+  return categories.map((cat) => {
     const catIdStr = extractIdStr(cat._id);
-    const catNameLower = (cat.name || '').toLowerCase().trim();
 
     let totalEnrolled = 0;
     const subCounts = {};
 
     registrations.forEach((reg) => {
-      // AUTO-HEAL: Agar purana record empty hai toh 1 default athlete assign karein
-      const rawAthletes = Array.isArray(reg.athletes) && reg.athletes.length > 0
-        ? reg.athletes
-        : [
-            {
-              name: reg.coachName || reg.teamName || 'Registered Athlete',
-              age: 18,
-              gender: 'Male',
-              cnic: 'N/A',
-              subCategory: 'white',
-              division: 'white',
-              selectedCategories: [cat._id],
-            },
-          ];
+      const rawAthletes = Array.isArray(reg.athletes) ? reg.athletes : [];
 
       rawAthletes.forEach((ath) => {
-        const rawCats = Array.isArray(ath.selectedCategories)
-          ? ath.selectedCategories
-          : Array.isArray(ath.categories)
-          ? ath.categories
-          : ath.category || ath.categoryId
-          ? [ath.category || ath.categoryId]
-          : [];
-
-        const matches =
-          rawCats.some((c) => {
-            const cid = extractIdStr(c);
-            return cid && cid === catIdStr;
-          }) ||
-          (ath.categoryName && ath.categoryName.toLowerCase().trim() === catNameLower) ||
-          (rawCats.length === 0 && idx === 0) ||
-          idx === 0;
-
-        if (matches) {
+        const matchedCatItem = findMatchedAthleteCategory(ath, catIdStr, cat.name, categories.length);
+        if (matchedCatItem) {
           totalEnrolled++;
-          const subKey = String(
-            ath.subCategory || ath.division || ath.subDivision || ath.belt || 'white'
-          )
-            .toLowerCase()
-            .trim();
-          subCounts[subKey] = (subCounts[subKey] || 0) + 1;
+          const subKey = getMatchedSubcategoryKey(ath, matchedCatItem);
+          if (subKey) {
+            subCounts[subKey] = (subCounts[subKey] || 0) + 1;
+          }
         }
       });
     });
@@ -163,7 +136,7 @@ const enrichEventCategories = (categories, registrations) => {
 
     const formattedSubDivisions = rawSubs.map((sub, sIdx) => {
       const sName = typeof sub === 'string' ? sub.trim() : (sub.name || sub.title || '').trim();
-      const sKey = sName.toLowerCase();
+      const sKey = cleanStr(sName);
       let count = subCounts[sKey] || 0;
 
       // Agar sub-division match na mila ho lekin category mein enrolled hon, pehli belt ko assign karein
