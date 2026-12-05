@@ -8,14 +8,26 @@ cloudinary.config({
 
 exports.getUploadSignature = (req, res) => {
   try {
-    const { uploadType = 'General' } = req.body;
+    const { uploadType = 'Payment' } = req.body || {};
     const timestamp = Math.round(new Date().getTime() / 1000);
 
-    let folder = 'kabirians/general';
-    if (uploadType === 'Cover') folder = 'kabirians/covers';
-    else if (uploadType === 'RuleBook') folder = 'kabirians/rulebooks';
-    else if (uploadType === 'Payment') folder = 'kabirians/payments';
-    else if (uploadType === 'Video') folder = 'kabirians/videos';
+    // Team heads may only upload payment slips; covers / rule books are admin-only.
+    const folders = {
+      Payment: 'kabirians/payments',
+      Video: 'kabirians/videos',
+      Cover: 'kabirians/covers',
+      RuleBook: 'kabirians/rulebooks',
+    };
+    const adminOnlyTypes = ['Cover', 'RuleBook', 'Video'];
+    const isAdminUser = String(req.user?.role || '').toLowerCase() === 'admin';
+
+    if (!folders[uploadType]) {
+      return res.status(400).json({ success: false, message: 'Invalid upload type.' });
+    }
+    if (adminOnlyTypes.includes(uploadType) && !isAdminUser) {
+      return res.status(403).json({ success: false, message: 'You are not allowed to upload this file type.' });
+    }
+    const folder = folders[uploadType];
 
     const paramsToSign = {
       folder,
@@ -39,6 +51,6 @@ exports.getUploadSignature = (req, res) => {
     });
   } catch (error) {
     console.error('Signature Error:', error);
-    return res.status(500).json({ success: false, message: error.message });
+    return res.status(500).json({ success: false, message: 'Could not prepare the upload.' });
   }
 };

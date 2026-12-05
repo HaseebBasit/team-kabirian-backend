@@ -75,3 +75,13 @@ exports.sendContactNotification = async (leadData) => {
     html: `<h2>New website message</h2><p><strong>Name:</strong> ${escapeHtml(leadData.name)}</p><p><strong>Email:</strong> ${escapeHtml(leadData.email)}</p><p><strong>Subject:</strong> ${escapeHtml(leadData.subject)}</p><p>${escapeHtml(leadData.message).replace(/\n/g, '<br>')}</p>`,
   });
 };
+
+exports.sendPasswordResetEmail = async ({ to, name, resetUrl }) => {
+  return transporter.sendMail({
+    from: `"Team Kabirians Taekwondo" <${process.env.SMTP_USER}>`,
+    to,
+    subject: 'Reset your Team Kabirians portal password',
+    text: `Hello ${name || ''},\n\nUse the link below to set a new password. It expires in 30 minutes and can only be used once.\n\n${resetUrl}\n\nIf you did not request this, you can ignore this email.`,
+    html: `<p>Hello ${escapeHtml(name)},</p><p>Use the button below to set a new password. The link expires in <strong>30 minutes</strong> and can only be used once.</p><p><a href="${escapeHtml(resetUrl)}" style="display:inline-block;padding:10px 18px;background:#c81e2c;color:#fff;border-radius:8px;text-decoration:none">Reset password</a></p><p>If you did not request this, you can ignore this email.</p>`,
+  });
+};

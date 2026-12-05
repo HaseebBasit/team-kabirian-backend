@@ -173,7 +173,7 @@ exports.getCategories = async (req, res) => {
     });
   } catch (error) {
     console.error('getCategories Error:', error);
-    return res.status(500).json({ success: false, message: error.message });
+    return res.status(500).json({ success: false, message: 'Server error. Please try again.' });
   }
 };
 
@@ -203,7 +203,7 @@ exports.getCategoriesByEvent = async (req, res) => {
     });
   } catch (error) {
     console.error('getCategoriesByEvent Error:', error);
-    return res.status(500).json({ success: false, message: error.message });
+    return res.status(500).json({ success: false, message: 'Server error. Please try again.' });
   }
 };
 
@@ -222,7 +222,7 @@ exports.getCategoryById = async (req, res) => {
       data: enriched,
     });
   } catch (error) {
-    return res.status(500).json({ success: false, message: error.message });
+    return res.status(500).json({ success: false, message: 'Server error. Please try again.' });
   }
 };
 
@@ -271,7 +271,7 @@ exports.createCategory = async (req, res) => {
     });
   } catch (error) {
     console.error('createCategory Error:', error);
-    return res.status(500).json({ success: false, message: error.message });
+    return res.status(500).json({ success: false, message: 'Server error. Please try again.' });
   }
 };
 
@@ -294,7 +294,7 @@ exports.updateCategory = async (req, res) => {
       data: updated,
     });
   } catch (error) {
-    return res.status(500).json({ success: false, message: error.message });
+    return res.status(500).json({ success: false, message: 'Server error. Please try again.' });
   }
 };
 
@@ -316,6 +316,6 @@ exports.deleteCategory = async (req, res) => {
       message: 'Category deleted successfully.',
     });
   } catch (error) {
-    return res.status(500).json({ success: false, message: error.message });
+    return res.status(500).json({ success: false, message: 'Server error. Please try again.' });
   }
 };

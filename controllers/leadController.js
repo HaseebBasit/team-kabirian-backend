@@ -83,6 +83,6 @@ exports.submitFreeClassLead = async (req, res) => {
     });
   } catch (error) {
     console.error('submitFreeClassLead Error:', error);
-    return res.status(500).json({ success: false, message: error.message });
+    return res.status(500).json({ success: false, message: 'Server error. Please try again.' });
   }
 };

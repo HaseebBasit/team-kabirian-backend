@@ -154,7 +154,7 @@ exports.uploadAthleteVideo = async (req, res) => {
     console.error('Athlete video upload error:', err);
     return res.status(500).json({
       success: false,
-      message: err.message || 'Failed to process and upload video to YouTube.',
+      message: 'Server error. Please try again.',
       error: err.toString(),
     });
   } finally {
@@ -198,7 +198,7 @@ exports.directYouTubeUpload = async (req, res) => {
     console.error('Direct YouTube upload error:', err);
     return res.status(500).json({
       success: false,
-      message: err.message || 'YouTube upload failed.',
+      message: 'Server error. Please try again.',
     });
   } finally {
     if (tempFilePath && fs.existsSync(tempFilePath)) {

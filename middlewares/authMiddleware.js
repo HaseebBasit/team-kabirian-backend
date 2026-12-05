@@ -1,98 +1,101 @@
 const jwt = require('jsonwebtoken');
 const User = require('../models/User');
+const Registration = require('../models/Registration');
+const { JWT_SECRET } = require('../config/security');
 
-const JWT_SECRET = process.env.JWT_SECRET || 'kabirians_jwt_secret';
-
-// 1. Authentication Middleware
+// 1. Authentication Middleware (Bearer token only)
 const protect = async (req, res, next) => {
-  let token;
-
-  if (
-    req.headers.authorization &&
-    req.headers.authorization.startsWith('Bearer')
-  ) {
-    token = req.headers.authorization.split(' ')[1];
-  } else if (req.cookies && req.cookies.token) {
-    token = req.cookies.token;
-  }
+  const header = req.headers.authorization || '';
+  const token = header.startsWith('Bearer ') ? header.slice(7).trim() : null;
 
   if (!token) {
-    return res.status(401).json({
-      success: false,
-      message: 'Not authorized, token missing.',
-    });
+    return res.status(401).json({ success: false, message: 'Not authorized, token missing.' });
+  }
+
+  let decoded;
+  try {
+    decoded = jwt.verify(token, JWT_SECRET, { algorithms: ['HS256'] });
+  } catch (error) {
+    return res.status(401).json({ success: false, message: 'Token invalid or session expired.' });
   }
 
   try {
-    const decoded = jwt.verify(token, JWT_SECRET);
-
-    // Master Admin Token Bypass (Always grants admin privileges)
-    if (decoded.id === 'admin-master' || decoded.role === 'admin') {
+    // Master admin session (issued only by /auth/admin-login after the secret key check)
+    if (decoded.id === 'admin-master' && decoded.role === 'admin') {
       req.user = {
         _id: 'admin-master',
         role: 'admin',
         name: 'Master Admin',
-        email: decoded.email || 'admin@eventportal.com',
+        email: decoded.email || '',
       };
       return next();
     }
 
-    // Normal User / Team Head
+    // Every other session: the role ALWAYS comes from the database, never from the token.
     const user = await User.findById(decoded.id).select('-password');
     if (!user) {
-      return res.status(401).json({
-        success: false,
-        message: 'User not found in database.',
-      });
+      return res.status(401).json({ success: false, message: 'User not found.' });
     }
 
     req.user = user;
-    next();
+    return next();
   } catch (error) {
     console.error('Auth Middleware Error:', error.message);
-    return res.status(401).json({
-      success: false,
-      message: 'Token invalid or session expired.',
-    });
+    return res.status(401).json({ success: false, message: 'Token invalid or session expired.' });
   }
 };
 
+const isAdmin = (user) => Boolean(user) && String(user.role || '').toLowerCase() === 'admin';
+
 // 2. Role Authorization Middleware
 const authorize = (...roles) => {
+  const allowed = roles.map((r) => String(r).toLowerCase().trim());
   return (req, res, next) => {
     if (!req.user) {
-      return res.status(401).json({
-        success: false,
-        message: 'Not authorized, session missing.',
-      });
+      return res.status(401).json({ success: false, message: 'Not authorized, session missing.' });
     }
-
     const userRole = String(req.user.role || '').toLowerCase().trim();
-
-    // Master Admin or administrative roles bypass role checks completely
-    if (
-      req.user._id === 'admin-master' ||
-      userRole === 'admin' ||
-      userRole === 'superadmin' ||
-      userRole === 'organizer' ||
-      userRole === 'manager'
-    ) {
+    if (userRole === 'admin' || allowed.includes(userRole)) {
       return next();
     }
-
-    const normalizedRoles = roles.map((r) => String(r).toLowerCase().trim());
-    if (normalizedRoles.length === 0 || normalizedRoles.includes(userRole) || normalizedRoles.includes('*')) {
-      return next();
-    }
-
-    return res.status(403).json({
-      success: false,
-      message: `User role '${req.user?.role || 'unknown'}' is not authorized to access this route.`,
-    });
+    return res.status(403).json({ success: false, message: 'You are not authorized to access this resource.' });
   };
+};
+
+const adminOnly = authorize('admin');
+
+// 3. Registration ownership: the logged-in team head must own the registration
+// (admins may access any). Loads it once and stores it on req.registration.
+const ownsRegistration = (paramName = 'id') => async (req, res, next) => {
+  try {
+    const id = req.params[paramName];
+    if (!id || !/^[a-f\d]{24}$/i.test(String(id))) {
+      return res.status(404).json({ success: false, message: 'Registration not found.' });
+    }
+    const reg = await Registration.findById(id).select('userId user createdBy teamId').lean();
+    if (!reg) {
+      return res.status(404).json({ success: false, message: 'Registration not found.' });
+    }
+    if (isAdmin(req.user)) return next();
+
+    const uid = String(req.user._id);
+    const owners = [reg.userId, reg.user, reg.createdBy, reg.teamId && reg.teamId.userId]
+      .filter(Boolean)
+      .map((o) => String(o._id || o));
+    if (!owners.includes(uid)) {
+      return res.status(403).json({ success: false, message: 'You are not authorized to access this registration.' });
+    }
+    return next();
+  } catch (error) {
+    console.error('Ownership check error:', error.message);
+    return res.status(500).json({ success: false, message: 'Server error.' });
+  }
 };
 
 module.exports = {
   protect,
   authorize,
+  adminOnly,
+  ownsRegistration,
+  isAdmin,
 };

@@ -16,7 +16,7 @@ exports.getAdminNotifications = async (req, res) => {
       data: notifications,
     });
   } catch (error) {
-    return res.status(500).json({ success: false, message: error.message });
+    return res.status(500).json({ success: false, message: 'Server error. Please try again.' });
   }
 };
 
@@ -33,6 +33,6 @@ exports.markAllAsRead = async (req, res) => {
       message: 'All notifications marked as read',
     });
   } catch (error) {
-    return res.status(500).json({ success: false, message: error.message });
+    return res.status(500).json({ success: false, message: 'Server error. Please try again.' });
   }
 };

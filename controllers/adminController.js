@@ -233,7 +233,7 @@ exports.getAdminDashboard = async (req, res) => {
     });
   } catch (error) {
     console.error('getAdminDashboard Error:', error);
-    return res.status(500).json({ success: false, message: error.message });
+    return res.status(500).json({ success: false, message: 'Server error. Please try again.' });
   }
 };
 
@@ -260,7 +260,7 @@ exports.getNotifications = async (req, res) => {
       data: notifications,
     });
   } catch (err) {
-    return res.status(500).json({ success: false, message: err.message });
+    return res.status(500).json({ success: false, message: 'Server error. Please try again.' });
   }
 };
 
@@ -361,7 +361,7 @@ exports.getEventCategories = async (req, res) => {
     });
   } catch (error) {
     console.error('getEventCategories Error:', error);
-    return res.status(500).json({ success: false, message: error.message });
+    return res.status(500).json({ success: false, message: 'Server error. Please try again.' });
   }
 };
 
@@ -399,7 +399,7 @@ exports.getEventRegistrations = async (req, res) => {
     });
   } catch (error) {
     console.error('getEventRegistrations Error:', error);
-    return res.status(500).json({ success: false, message: error.message });
+    return res.status(500).json({ success: false, message: 'Server error. Please try again.' });
   }
 };
 
@@ -430,7 +430,7 @@ exports.getRegistrationById = async (req, res) => {
     });
   } catch (error) {
     console.error('getRegistrationById Error:', error);
-    return res.status(500).json({ success: false, message: error.message });
+    return res.status(500).json({ success: false, message: 'Server error. Please try again.' });
   }
 };
 
@@ -536,7 +536,7 @@ exports.updateRegistrationStatus = async (req, res) => {
     });
   } catch (error) {
     console.error('updateRegistrationStatus Error:', error);
-    return res.status(500).json({ success: false, message: error.message });
+    return res.status(500).json({ success: false, message: 'Server error. Please try again.' });
   }
 };
 
@@ -683,7 +683,7 @@ exports.updateRegistrationAthlete = async (req, res) => {
     });
   } catch (error) {
     console.error('updateRegistrationAthlete Error:', error);
-    return res.status(500).json({ success: false, message: error.message });
+    return res.status(500).json({ success: false, message: 'Server error. Please try again.' });
   }
 };
 
@@ -737,7 +737,7 @@ exports.deleteRegistrationAthlete = async (req, res) => {
     });
   } catch (error) {
     console.error('deleteRegistrationAthlete Error:', error);
-    return res.status(500).json({ success: false, message: error.message });
+    return res.status(500).json({ success: false, message: 'Server error. Please try again.' });
   }
 };
 
@@ -799,7 +799,7 @@ exports.updateRegistrationTeam = async (req, res) => {
     });
   } catch (error) {
     console.error('updateRegistrationTeam Error:', error);
-    return res.status(500).json({ success: false, message: error.message });
+    return res.status(500).json({ success: false, message: 'Server error. Please try again.' });
   }
 };
 
@@ -836,7 +836,7 @@ exports.getPayments = async (req, res) => {
     });
   } catch (error) {
     console.error('getPayments Error:', error);
-    return res.status(500).json({ success: false, message: error.message });
+    return res.status(500).json({ success: false, message: 'Server error. Please try again.' });
   }
 };
 
@@ -946,7 +946,7 @@ exports.assignResult = async (req, res) => {
     });
   } catch (error) {
     console.error('assignResult Error:', error);
-    return res.status(500).json({ success: false, message: error.message });
+    return res.status(500).json({ success: false, message: 'Server error. Please try again.' });
   }
 };
 
@@ -980,7 +980,7 @@ exports.toggleResultPublish = async (req, res) => {
     });
   } catch (error) {
     console.error('toggleResultPublish Error:', error);
-    return res.status(500).json({ success: false, message: error.message });
+    return res.status(500).json({ success: false, message: 'Server error. Please try again.' });
   }
 };
 
@@ -999,6 +999,6 @@ exports.getPublicResults = async (req, res) => {
     });
   } catch (error) {
     console.error('getPublicResults Error:', error);
-    return res.status(500).json({ success: false, message: error.message });
+    return res.status(500).json({ success: false, message: 'Server error. Please try again.' });
   }
 };

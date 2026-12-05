@@ -26,6 +26,22 @@ const userSchema = new mongoose.Schema(
       type: String,
       trim: true,
     },
+    cnic: {
+      type: String,
+      trim: true,
+    },
+    address: {
+      type: String,
+      trim: true,
+    },
+    passwordResetTokenHash: {
+      type: String,
+      select: false,
+    },
+    passwordResetExpires: {
+      type: Date,
+      select: false,
+    },
     password: {
       type: String,
       required: [true, 'Password is required'],

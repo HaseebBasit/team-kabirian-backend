@@ -40,7 +40,7 @@ exports.createRegistration = async (req, res) => {
     if (!targetEventId || !mongoose.Types.ObjectId.isValid(targetEventId)) {
       return res.status(400).json({
         success: false,
-        message: 'Valid Event ID faraham karein.',
+        message: 'Please provide a valid event ID.',
       });
     }
 
@@ -48,7 +48,7 @@ exports.createRegistration = async (req, res) => {
     if (!eventDoc) {
       return res.status(404).json({
         success: false,
-        message: 'Event database mein nahi mila.',
+        message: 'Event not found.',
       });
     }
 
@@ -56,7 +56,7 @@ exports.createRegistration = async (req, res) => {
     if (!athletes || !Array.isArray(athletes) || athletes.length === 0) {
       return res.status(400).json({
         success: false,
-        message: 'Kam se kam ek athlete ka record hona zaroori hai.',
+        message: 'At least one athlete is required.',
       });
     }
 
@@ -89,7 +89,7 @@ exports.createRegistration = async (req, res) => {
     if (!finalSlipUrl) {
       return res.status(400).json({
         success: false,
-        message: 'Payment slip upload lazmi hai.',
+        message: 'Please upload a payment slip.',
       });
     }
 
@@ -129,7 +129,7 @@ exports.createRegistration = async (req, res) => {
 
     return res.status(201).json({
       success: true,
-      message: 'Registration successfully submit ho gayi hai!',
+      message: 'Registration submitted successfully.',
       data: newRegistration,
     });
   } catch (error) {
@@ -152,7 +152,7 @@ exports.createRegistration = async (req, res) => {
 
     return res.status(500).json({
       success: false,
-      message: error.message || 'Server Internal Error',
+      message: 'Server error. Please try again.',
     });
   }
 };
@@ -178,7 +178,7 @@ exports.getMyRegistrations = async (req, res) => {
     });
   } catch (error) {
     console.error('getMyRegistrations Error:', error);
-    return res.status(500).json({ success: false, message: error.message });
+    return res.status(500).json({ success: false, message: 'Server error. Please try again.' });
   }
 };
 
@@ -191,7 +191,7 @@ exports.createRegistration = async (req, res) => {
     await Notification.create({
       recipientRole: 'admin',
       title: 'New Team Registration',
-      message: `Team "${newRegistration.teamName || 'New Team'}" ne ${newRegistration.eventTitle || 'Tournament'} ke liye ${newRegistration.athletes?.length || 0} athletes register kiye hain.`,
+      message: `Team "${newRegistration.teamName || 'New Team'}" registered ${newRegistration.athletes?.length || 0} athletes for ${newRegistration.eventTitle || 'Tournament'}.`,
       type: 'registration',
       referenceId: newRegistration._id,
       isRead: false,
@@ -202,6 +202,6 @@ exports.createRegistration = async (req, res) => {
       data: newRegistration,
     });
   } catch (error) {
-    return res.status(500).json({ success: false, message: error.message });
+    return res.status(500).json({ success: false, message: 'Server error. Please try again.' });
   }
 };

@@ -14,7 +14,34 @@ const videoUpload = require('../middlewares/videoUploadMiddleware');
 const { extractYouTubeId, normalizeVideoUrl } = require('../utils/youtubeService');
 
 // Middlewares
-const { protect } = require('../middlewares/authMiddleware');
+const { protect, adminOnly, ownsRegistration } = require('../middlewares/authMiddleware');
+const User = require('../models/User');
+
+const OBJECT_ID_RE = /^[a-f\d]{24}$/i;
+
+// Server-side price floor: sum of the official fee of every athlete-category selection,
+// mirroring the frontend pricing (PKR: baseFee/fee/entryFee, USD: baseFeeUSD or 20).
+// Client-sent totals can never be lower than this.
+const computeServerBaseFee = async (athletes, isUSD) => {
+  const ids = [];
+  (Array.isArray(athletes) ? athletes : []).forEach((ath) => {
+    (ath?.selectedCategories || ath?.categories || []).forEach((c) => {
+      const id = typeof c === 'object' && c !== null ? c.categoryId || c._id || c.id : c;
+      if (id && OBJECT_ID_RE.test(String(id))) ids.push(String(id));
+    });
+  });
+  if (ids.length === 0) return 0;
+  const cats = await Category.find({ _id: { $in: [...new Set(ids)] } })
+    .select('baseFee fee entryFee baseFeeUSD')
+    .lean();
+  const feeMap = {};
+  cats.forEach((c) => {
+    feeMap[String(c._id)] = isUSD
+      ? Number(c.baseFeeUSD) > 0 ? Number(c.baseFeeUSD) : 20
+      : Number(c.baseFee ?? c.fee ?? c.entryFee) || 0;
+  });
+  return ids.reduce((sum, id) => sum + (feeMap[id] || 0), 0);
+};
 
 // Helper to enrich athletes in registrations with human-readable category details
 const enrichRegistrationsWithCategories = async (registrations) => {
@@ -340,7 +367,7 @@ router.get('/registrations/drafts', protect, async (req, res) => {
     return res.status(200).json({ success: true, count: enriched.length, data: enriched });
   } catch (error) {
     console.error('Portal Get Drafts Error:', error);
-    return res.status(500).json({ success: false, message: error.message });
+    return res.status(500).json({ success: false, message: 'Server error. Please try again.' });
   }
 });
 
@@ -348,7 +375,7 @@ router.get('/registrations/drafts', protect, async (req, res) => {
 // 3C. GET SINGLE REGISTRATION (FOR DRAFT EDITING)
 // @route GET /api/v1/portal/registrations/:id
 // ==========================================
-router.get('/registrations/:id', protect, async (req, res) => {
+router.get('/registrations/:id', protect, ownsRegistration('id'), async (req, res) => {
   try {
     const reg = await Registration.findById(req.params.id)
       .populate('eventId', 'title eventDate eventType status standardDeadline lateDeadline baseFee baseFeeUSD lateFeeRate lateFeeRateUSD coverImageUrl bankName accountTitle accountNumber iban bankDetails categoryFees categoryFeesUSD videoSubmissionsOpen isVideoUnlocked')
@@ -363,7 +390,7 @@ router.get('/registrations/:id', protect, async (req, res) => {
     return res.status(200).json({ success: true, data: enriched[0] });
   } catch (error) {
     console.error('Portal Get Single Registration Error:', error);
-    return res.status(500).json({ success: false, message: error.message });
+    return res.status(500).json({ success: false, message: 'Server error. Please try again.' });
   }
 });
 
@@ -371,7 +398,7 @@ router.get('/registrations/:id', protect, async (req, res) => {
 // 3D. UPDATE EXISTING DRAFT REGISTRATION
 // @route PUT /api/v1/portal/registrations/:id
 // ==========================================
-router.put('/registrations/:id', protect, async (req, res) => {
+router.put('/registrations/:id', protect, ownsRegistration('id'), async (req, res) => {
   try {
     const userId = req.user._id || req.user.id;
     const { id } = req.params;
@@ -481,9 +508,15 @@ router.put('/registrations/:id', protect, async (req, res) => {
     existingReg.athletesCount = sanitizedAthletes.length;
     if (paymentOption) existingReg.paymentOption = paymentOption;
     if (paymentMethod) existingReg.paymentMethod = paymentMethod;
-    if (baseAmount !== undefined) existingReg.baseAmount = Number(baseAmount);
-    if (lateFee !== undefined) existingReg.lateFee = Number(lateFee);
-    if (totalAmountDue !== undefined) existingReg.totalAmountDue = Number(totalAmountDue);
+    {
+      const serverBase = await computeServerBaseFee(sanitizedAthletes, (currency || existingReg.currency) === 'USD');
+      const clientBase = Math.max(0, Number(baseAmount) || 0);
+      const clientLate = Math.max(0, Number(lateFee) || 0);
+      const newBase = Math.max(clientBase, serverBase);
+      existingReg.baseAmount = newBase;
+      existingReg.lateFee = clientLate;
+      existingReg.totalAmountDue = Math.max(Number(totalAmountDue) || 0, newBase + clientLate);
+    }
     if (isLateRegistration !== undefined) existingReg.isLateRegistration = Boolean(isLateRegistration);
     if (currency) existingReg.currency = currency;
 
@@ -516,7 +549,7 @@ router.put('/registrations/:id', protect, async (req, res) => {
     });
   } catch (error) {
     console.error('Portal Update Draft Registration Error:', error);
-    return res.status(500).json({ success: false, message: error.message });
+    return res.status(500).json({ success: false, message: 'Server error. Please try again.' });
   }
 });
 
@@ -524,7 +557,7 @@ router.put('/registrations/:id', protect, async (req, res) => {
 // 3E. DELETE / DISCARD DRAFT REGISTRATION
 // @route DELETE /api/v1/portal/registrations/:id
 // ==========================================
-router.delete('/registrations/:id', protect, async (req, res) => {
+router.delete('/registrations/:id', protect, ownsRegistration('id'), async (req, res) => {
   try {
     const userId = req.user._id || req.user.id;
     const { id } = req.params;
@@ -542,14 +575,13 @@ router.delete('/registrations/:id', protect, async (req, res) => {
     return res.status(200).json({ success: true, message: 'Draft registration discarded successfully.' });
   } catch (error) {
     console.error('Portal Delete Draft Error:', error);
-    return res.status(500).json({ success: false, message: error.message });
+    return res.status(500).json({ success: false, message: 'Server error. Please try again.' });
   }
 });
 
 // Athlete Update & Remove Aliases
-router.put('/registrations/:id', protect, adminController.updateRegistrationTeam);
-router.put('/registrations/:id/athletes/:athleteId', protect, adminController.updateRegistrationAthlete);
-router.delete('/registrations/:id/athletes/:athleteId', protect, adminController.deleteRegistrationAthlete);
+router.put('/registrations/:id/athletes/:athleteId', protect, ownsRegistration('id'), adminController.updateRegistrationAthlete);
+router.delete('/registrations/:id/athletes/:athleteId', protect, ownsRegistration('id'), adminController.deleteRegistrationAthlete);
 
 // ==========================================
 // 4. SUBMIT REGISTRATION
@@ -570,9 +602,19 @@ router.post('/registrations', protect, async (req, res) => {
       lateFee,
       isLateRegistration,
       totalAmountDue: clientTotalDue,
-      totalAmountPaid: clientTotalPaid,
-      remainingBalance: clientRemaining,
-    } = req.body;
+    } = req.body || {};
+
+    if (!eventId || !OBJECT_ID_RE.test(String(eventId))) {
+      return res.status(400).json({ success: false, message: 'A valid event ID is required.' });
+    }
+    const targetEvent = await Event.findById(eventId).select('status').lean();
+    if (!targetEvent) {
+      return res.status(404).json({ success: false, message: 'Event not found.' });
+    }
+    const isDraftRequest = req.body?.isDraft === true || req.body?.isDraft === 'true';
+    if (!isDraftRequest && targetEvent.status !== 'live') {
+      return res.status(400).json({ success: false, message: 'Registration for this event is closed.' });
+    }
 
     let parsedAthletes = athletes;
     if (typeof athletes === 'string') {
@@ -687,17 +729,14 @@ router.post('/registrations', protect, async (req, res) => {
       };
     });
 
-    const finalTotalDue = Number(clientTotalDue) || Number(req.body.totalAmount) || 0;
+    const serverBase = await computeServerBaseFee(sanitizedAthletes, String(req.body.currency || '').toUpperCase() === 'USD');
+    const safeBase = Math.max(Math.max(0, Number(baseAmount) || 0), serverBase);
+    const safeLate = Math.max(0, Number(lateFee) || 0);
+    const finalTotalDue = Math.max(Number(clientTotalDue) || Number(req.body.totalAmount) || 0, safeBase + safeLate);
     const isFullPayment = paymentOption !== 'half';
-    const finalAmountPaid = clientTotalPaid
-      ? Number(clientTotalPaid)
-      : isFullPayment
-      ? finalTotalDue
-      : finalTotalDue / 2;
-    const finalRemaining =
-      clientRemaining !== undefined
-        ? Number(clientRemaining)
-        : finalTotalDue - finalAmountPaid;
+    // Amounts "paid" are only claims until an admin verifies the slip; never trust client values.
+    const finalAmountPaid = isFullPayment ? finalTotalDue : finalTotalDue / 2;
+    const finalRemaining = finalTotalDue - finalAmountPaid;
 
     const isDraft =
       req.body.isDraft === true ||
@@ -724,8 +763,8 @@ router.post('/registrations', protect, async (req, res) => {
       paymentOption: isDraft ? 'full' : (paymentOption || 'full'),
       paymentMethod: req.body.paymentMethod || 'Bank Transfer',
       isLateRegistration: Boolean(isLateRegistration),
-      baseAmount: Number(baseAmount) || 0,
-      lateFee: Number(lateFee) || 0,
+      baseAmount: safeBase,
+      lateFee: safeLate,
       totalAmountDue: finalTotalDue,
       totalAmountPaid: isDraft ? 0 : finalAmountPaid,
       remainingBalance: isDraft ? finalTotalDue : finalRemaining,
@@ -781,12 +820,12 @@ const saveAthleteVideoHandler = async (req, res) => {
     const { regId } = req.params;
 
     if (!videoUrl) {
-      return res.status(400).json({ success: false, message: 'videoUrl lazmi hai' });
+      return res.status(400).json({ success: false, message: 'A video link is required.' });
     }
 
     const reg = await Registration.findById(regId);
     if (!reg) {
-      return res.status(404).json({ success: false, message: 'Registration nahi mili' });
+      return res.status(404).json({ success: false, message: 'Registration not found.' });
     }
 
     // Video Submission Lock Enforcement:
@@ -860,7 +899,7 @@ const saveAthleteVideoHandler = async (req, res) => {
 
     return res.status(200).json({
       success: true,
-      message: 'Video sirf mutalqa athlete ke liye save ho gayi!',
+      message: 'Video saved for this athlete.',
       videoUrl: finalVideoUrl,
       youtubeId: finalYoutubeId,
       data: reg,
@@ -871,14 +910,14 @@ const saveAthleteVideoHandler = async (req, res) => {
   }
 };
 // PUT /api/v1/portal/registrations/:regId/payment-status
-router.put('/registrations/:regId/payment-status', protect, async (req, res) => {
+router.put('/registrations/:regId/payment-status', protect, adminOnly, async (req, res) => {
   try {
     const { regId } = req.params;
     const { status, customAmount } = req.body;
 
     const reg = await Registration.findById(regId);
     if (!reg) {
-      return res.status(404).json({ success: false, message: 'Registration record nahi mila.' });
+      return res.status(404).json({ success: false, message: 'Registration not found.' });
     }
 
     // 1. Status update karein
@@ -900,12 +939,12 @@ router.put('/registrations/:regId/payment-status', protect, async (req, res) => 
 
     return res.status(200).json({
       success: true,
-      message: 'Payment details kamyabi se update ho gayi hain!',
+      message: 'Payment details updated.',
       data: reg,
     });
   } catch (error) {
     console.error('Payment update error:', error);
-    return res.status(500).json({ success: false, message: error.message });
+    return res.status(500).json({ success: false, message: 'Server error. Please try again.' });
   }
 });
 
@@ -937,7 +976,7 @@ router.post('/registrations/:id/pay', protect, async (req, res) => {
     });
 
     if (!reg) {
-      return res.status(404).json({ success: false, message: 'Registration record nahi mila.' });
+      return res.status(404).json({ success: false, message: 'Registration not found.' });
     }
 
     const event = await Event.findById(reg.eventId);
@@ -1032,7 +1071,7 @@ router.post('/registrations/:id/pay', protect, async (req, res) => {
     });
   } catch (err) {
     console.error('Attach payment error:', err);
-    return res.status(500).json({ success: false, message: err.message });
+    return res.status(500).json({ success: false, message: 'Server error. Please try again.' });
   }
 });
 
@@ -1046,22 +1085,78 @@ router.get('/profile', protect, async (req, res) => {
         email: req.user.email,
         role: req.user.role || 'team_head',
         phone: req.user.phone || req.user.phoneNumber || '',
-        teamName: req.user.teamName || ''
+        teamName: req.user.teamName || '',
+        cnic: req.user.cnic || '',
+        address: req.user.address || '',
       }
     });
   } catch (error) {
-    return res.status(500).json({ success: false, message: error.message });
+    return res.status(500).json({ success: false, message: 'Server error. Please try again.' });
   }
 });
+// Update own profile (team head)
+router.put('/profile', protect, async (req, res) => {
+  try {
+    if (req.user._id === 'admin-master') {
+      return res.status(400).json({ success: false, message: 'The master admin profile cannot be edited.' });
+    }
+    const limits = { name: 100, phone: 30, teamName: 120, cnic: 20, address: 300 };
+    const updates = {};
+    for (const [field, max] of Object.entries(limits)) {
+      const v = req.body?.[field];
+      if (v === undefined) continue;
+      if (typeof v !== 'string' || v.length > max) {
+        return res.status(400).json({ success: false, message: `Invalid value for ${field}.` });
+      }
+      updates[field] = v.trim();
+    }
+    if (updates.name !== undefined && !updates.name) {
+      return res.status(400).json({ success: false, message: 'Name cannot be empty.' });
+    }
+    if (updates.name) updates.fullName = updates.name;
+    const user = await User.findByIdAndUpdate(req.user._id, { $set: updates }, { new: true, runValidators: true }).select('-password');
+    return res.status(200).json({ success: true, message: 'Profile updated.', data: user });
+  } catch (error) {
+    console.error('Portal Update Profile Error:', error);
+    return res.status(500).json({ success: false, message: 'Server error.' });
+  }
+});
+
+// Change own password (team head)
+router.put('/change-password', protect, async (req, res) => {
+  try {
+    const { currentPassword, newPassword } = req.body || {};
+    if (typeof currentPassword !== 'string' || typeof newPassword !== 'string' || !currentPassword) {
+      return res.status(400).json({ success: false, message: 'Current and new password are required.' });
+    }
+    if (newPassword.length < 8 || newPassword.length > 128) {
+      return res.status(400).json({ success: false, message: 'New password must be between 8 and 128 characters.' });
+    }
+    if (req.user._id === 'admin-master') {
+      return res.status(400).json({ success: false, message: 'The master admin uses the admin secret key.' });
+    }
+    const user = await User.findById(req.user._id).select('+password');
+    if (!user || !(await user.matchPassword(currentPassword))) {
+      return res.status(400).json({ success: false, message: 'Current password is incorrect.' });
+    }
+    user.password = newPassword; // hashed by the pre-save hook
+    await user.save();
+    return res.status(200).json({ success: true, message: 'Password changed successfully.' });
+  } catch (error) {
+    console.error('Portal Change Password Error:', error);
+    return res.status(500).json({ success: false, message: 'Server error.' });
+  }
+});
+
 // Aliased route handlers
-router.put('/registrations/:regId/video', protect, saveAthleteVideoHandler);
-router.put('/portal/registrations/:regId/video', protect, saveAthleteVideoHandler);
+router.put('/registrations/:regId/video', protect, ownsRegistration('regId'), saveAthleteVideoHandler);
+router.put('/portal/registrations/:regId/video', protect, ownsRegistration('regId'), saveAthleteVideoHandler);
 
 // Video Upload via YouTube Data API v3 (Unlisted mode)
-router.post('/registrations/:regId/video-upload', protect, videoUpload.single('video'), videoController.uploadAthleteVideo);
-router.post('/registrations/:regId/athlete-video', protect, videoUpload.single('video'), videoController.uploadAthleteVideo);
-router.post('/portal/registrations/:regId/video-upload', protect, videoUpload.single('video'), videoController.uploadAthleteVideo);
-router.post('/portal/registrations/:regId/athlete-video', protect, videoUpload.single('video'), videoController.uploadAthleteVideo);
+router.post('/registrations/:regId/video-upload', protect, ownsRegistration('regId'), videoUpload.single('video'), videoController.uploadAthleteVideo);
+router.post('/registrations/:regId/athlete-video', protect, ownsRegistration('regId'), videoUpload.single('video'), videoController.uploadAthleteVideo);
+router.post('/portal/registrations/:regId/video-upload', protect, ownsRegistration('regId'), videoUpload.single('video'), videoController.uploadAthleteVideo);
+router.post('/portal/registrations/:regId/athlete-video', protect, ownsRegistration('regId'), videoUpload.single('video'), videoController.uploadAthleteVideo);
 
 router.get('/notifications', protect, portalController.getPortalNotifications);
 router.patch('/notifications/read-all', protect, portalController.markPortalNotificationsRead);

@@ -45,7 +45,7 @@ exports.getDashboardData = async (req, res) => {
     });
   } catch (error) {
     console.error('getDashboardData Error:', error);
-    return res.status(500).json({ success: false, message: error.message });
+    return res.status(500).json({ success: false, message: 'Server error. Please try again.' });
   }
 };
 
@@ -103,7 +103,7 @@ exports.registerForEvent = async (req, res) => {
     });
   } catch (error) {
     console.error('registerForEvent Error:', error);
-    return res.status(500).json({ success: false, message: error.message });
+    return res.status(500).json({ success: false, message: 'Server error. Please try again.' });
   }
 };
 
@@ -123,7 +123,7 @@ exports.submitPaymentProof = async (req, res) => {
 
     const registration = await Registration.findById(registrationId);
     if (!registration) {
-      return res.status(404).json({ success: false, message: 'Registration record nahi mila' });
+      return res.status(404).json({ success: false, message: 'Registration not found.' });
     }
 
     let resolvedCategoryId = categoryId || registration.categoryId || null;
@@ -155,12 +155,12 @@ exports.submitPaymentProof = async (req, res) => {
 
     return res.status(201).json({
       success: true,
-      message: 'Payment proof submit ho gaya hai.',
+      message: 'Payment proof submitted.',
       data: payment,
     });
   } catch (error) {
     console.error('submitPaymentProof Error:', error);
-    return res.status(500).json({ success: false, message: error.message });
+    return res.status(500).json({ success: false, message: 'Server error. Please try again.' });
   }
 };
 
@@ -171,7 +171,7 @@ exports.submitVideo = async (req, res) => {
 
     const registration = await Registration.findById(registrationId).populate('eventId');
     if (!registration) {
-      return res.status(404).json({ success: false, message: 'Registration nahi mili' });
+      return res.status(404).json({ success: false, message: 'Registration not found.' });
     }
 
     const videoSubmission = await VideoSubmission.create({
@@ -187,11 +187,11 @@ exports.submitVideo = async (req, res) => {
 
     return res.status(201).json({
       success: true,
-      message: 'Video upload kamyabi se save ho gayi.',
+      message: 'Video uploaded successfully.',
       data: videoSubmission,
     });
   } catch (error) {
-    return res.status(500).json({ success: false, message: error.message });
+    return res.status(500).json({ success: false, message: 'Server error. Please try again.' });
   }
 };
 
@@ -206,7 +206,7 @@ exports.updateTeamMembers = async (req, res) => {
     );
     return res.status(200).json({ success: true, data: team });
   } catch (error) {
-    return res.status(500).json({ success: false, message: error.message });
+    return res.status(500).json({ success: false, message: 'Server error. Please try again.' });
   }
 };
 
@@ -246,7 +246,7 @@ exports.getPortalNotifications = async (req, res) => {
         notifications.push({
           _id: `${reg._id}-approved`,
           title: 'Registration Approved & Verified',
-          message: `Aapki team ki registration "${eventTitle}" ke liye officially approve ho chuki hai. Accreditation pass active hai.`,
+          message: `Your team's registration for "${eventTitle}" has been approved. Your accreditation pass is now active.`,
           type: 'approval',
           isRead: false,
           createdAt: reg.updatedAt || reg.createdAt,
@@ -255,7 +255,7 @@ exports.getPortalNotifications = async (req, res) => {
         notifications.push({
           _id: `${reg._id}-rejected`,
           title: 'Registration Rejected',
-          message: `"${eventTitle}" ke liye registration review reject ho gaya hai. Kripya payment slip check karein.`,
+          message: `Your registration for "${eventTitle}" was rejected. Please check your payment slip.`,
           type: 'rejection',
           isRead: false,
           createdAt: reg.updatedAt || reg.createdAt,
@@ -267,7 +267,7 @@ exports.getPortalNotifications = async (req, res) => {
         notifications.push({
           _id: `${reg._id}-slip-submitted`,
           title: 'Payment Slip Submitted',
-          message: `Batch #TLP-${String(reg._id).slice(-8).toUpperCase()} ki payment slip verification queue mein hai.`,
+          message: `The payment slip for batch #TLP-${String(reg._id).slice(-8).toUpperCase()} is waiting for verification.`,
           type: 'payment',
           isRead: isApproved,
           createdAt: reg.createdAt,
@@ -278,7 +278,7 @@ exports.getPortalNotifications = async (req, res) => {
         notifications.push({
           _id: `${reg._id}-remaining-slip`,
           title: 'Remaining Balance Slip Verified',
-          message: `Batch #TLP-${String(reg._id).slice(-8).toUpperCase()} ki remaining balance slip submit ho chuki hai.`,
+          message: `The remaining-balance slip for batch #TLP-${String(reg._id).slice(-8).toUpperCase()} has been submitted.`,
           type: 'payment',
           isRead: false,
           createdAt: reg.updatedAt || reg.createdAt,
@@ -291,7 +291,7 @@ exports.getPortalNotifications = async (req, res) => {
         notifications.push({
           _id: `${reg._id}-video-unlocked`,
           title: 'Video Submissions Unlocked 🔓',
-          message: `"${eventTitle}" (Online Event) ke liye online video submissions unlock kar di gayi hain. Athletes ke routine videos upload karein.`,
+          message: `Online video submissions are now open for "${eventTitle}" (online event). Please upload your athletes' routine videos.`,
           type: 'video_unlock',
           isRead: false,
           createdAt: reg.updatedAt || reg.createdAt,
@@ -321,7 +321,7 @@ exports.getPortalNotifications = async (req, res) => {
       notifications.push({
         _id: `${resItem._id}-result`,
         title: 'Official Result Announced 🏆',
-        message: `Player "${resItem.playerName}" (${resItem.teamName || 'Team'}) ka official result announce ho gaya hai: Position ${resItem.position || 'Medal Awarded'}.`,
+        message: `Official result announced for ${resItem.playerName} (${resItem.teamName || 'Team'}): ${resItem.position || 'Medal awarded'}.`,
         type: 'result',
         isRead: false,
         createdAt: resItem.updatedAt || resItem.createdAt,
@@ -338,7 +338,7 @@ exports.getPortalNotifications = async (req, res) => {
     });
   } catch (err) {
     console.error('getPortalNotifications Error:', err);
-    return res.status(500).json({ success: false, message: err.message });
+    return res.status(500).json({ success: false, message: 'Server error. Please try again.' });
   }
 };
 
@@ -357,6 +357,6 @@ exports.markPortalNotificationsRead = async (req, res) => {
       message: 'All notifications marked as read',
     });
   } catch (err) {
-    return res.status(500).json({ success: false, message: err.message });
+    return res.status(500).json({ success: false, message: 'Server error. Please try again.' });
   }
 };

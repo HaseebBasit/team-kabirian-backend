@@ -281,7 +281,7 @@ exports.getEvents = async (req, res) => {
     });
   } catch (error) {
     console.error('getEvents Error:', error);
-    return res.status(500).json({ success: false, message: error.message });
+    return res.status(500).json({ success: false, message: 'Server error. Please try again.' });
   }
 };
 
@@ -376,7 +376,7 @@ exports.getEventById = async (req, res) => {
     });
   } catch (error) {
     console.error('getEventById Error:', error);
-    return res.status(500).json({ success: false, message: error.message });
+    return res.status(500).json({ success: false, message: 'Server error. Please try again.' });
   }
 };
 
@@ -414,7 +414,10 @@ exports.createEvent = async (req, res) => {
 
     const finalStandardDeadline = standardDeadline || registrationDeadline || eventDate;
     const finalLateFeeStartDate = lateFeeStartDate || finalStandardDeadline;
-    const finalDeadline = registrationDeadline || finalStandardDeadline;
+    let finalDeadline = registrationDeadline || finalStandardDeadline;
+    if (finalStandardDeadline && new Date(finalDeadline) < new Date(finalStandardDeadline)) {
+      finalDeadline = finalStandardDeadline;
+    }
 
     const cleanTitle = String(title)
       .toLowerCase()
@@ -515,7 +518,7 @@ exports.createEvent = async (req, res) => {
     });
   } catch (error) {
     console.error('createEvent Error:', error);
-    return res.status(500).json({ success: false, message: error.message });
+    return res.status(500).json({ success: false, message: 'Server error. Please try again.' });
   }
 };
 
@@ -567,6 +570,11 @@ exports.updateEvent = async (req, res) => {
     if (lateFeeStartDate !== undefined) event.lateFeeStartDate = safeDate(lateFeeStartDate);
     if (registrationDeadline !== undefined) event.registrationDeadline = safeDate(registrationDeadline) || event.registrationDeadline;
     if (lateFee !== undefined) event.lateFee = Number(lateFee) || 0;
+    // Keep the final registration deadline consistent: it can never be earlier than
+    // the standard deadline (older edits left it stale while the standard deadline moved).
+    if (event.standardDeadline && (!event.registrationDeadline || event.registrationDeadline < event.standardDeadline)) {
+      event.registrationDeadline = event.standardDeadline;
+    }
     if (status !== undefined) event.status = status;
     if (req.body.videoSubmissionsOpen !== undefined) {
       const isOpen = Boolean(req.body.videoSubmissionsOpen);
@@ -689,7 +697,7 @@ exports.updateEvent = async (req, res) => {
     });
   } catch (error) {
     console.error('updateEvent Error:', error);
-    return res.status(500).json({ success: false, message: error.message });
+    return res.status(500).json({ success: false, message: 'Server error. Please try again.' });
   }
 };
 
@@ -708,7 +716,7 @@ exports.updateEventStatus = async (req, res) => {
     }
     return res.status(200).json({ success: true, data: event });
   } catch (error) {
-    return res.status(500).json({ success: false, message: error.message });
+    return res.status(500).json({ success: false, message: 'Server error. Please try again.' });
   }
 };
 
@@ -727,7 +735,7 @@ exports.deleteEvent = async (req, res) => {
       message: 'Tournament and linked records deleted successfully.',
     });
   } catch (error) {
-    return res.status(500).json({ success: false, message: error.message });
+    return res.status(500).json({ success: false, message: 'Server error. Please try again.' });
   }
 };
 
@@ -761,6 +769,6 @@ exports.toggleEventVideoLock = async (req, res) => {
     });
   } catch (error) {
     console.error('toggleEventVideoLock Error:', error);
-    return res.status(500).json({ success: false, message: error.message });
+    return res.status(500).json({ success: false, message: 'Server error. Please try again.' });
   }
 };
