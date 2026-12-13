@@ -25,6 +25,7 @@ const registrationSchema = new mongoose.Schema(
         division: { type: String, default: 'white' },
         subDivision: { type: String, default: 'white' },
         belt: { type: String, default: 'white' },
+        categoryId: { type: mongoose.Schema.Types.Mixed, default: null },
         categoryName: { type: String },
         selectedCategories: [
           { type: mongoose.Schema.Types.Mixed },
@@ -32,11 +33,16 @@ const registrationSchema = new mongoose.Schema(
         categories: [
           { type: mongoose.Schema.Types.Mixed },
         ],
-        // Persistent video links
-        videoUrl: { type: String, default: '' },
+        // Persistent video links & storage provider
+        videoUrl: { type: String, default: null },
+        videoProvider: {
+          type: String,
+          enum: ['cloudflare_r2', 'youtube', 'cloudinary', null],
+          default: null,
+        },
+        youtubeId: { type: String, default: null },
         submissionVideoUrl: { type: String, default: '' },
         youtubeUrl: { type: String, default: '' },
-        youtubeId: { type: String, default: '' },
         videoStatus: { type: String, default: 'pending' },
         submissionDate: { type: Date },
       },
@@ -49,6 +55,9 @@ const registrationSchema = new mongoose.Schema(
     // Payment Details
     paymentOption: { type: String, default: 'full' },
     paymentMethod: { type: String, default: 'Bank Transfer' },
+    baseAmount: { type: Number, default: 0 },
+    lateFee: { type: Number, default: 0 },
+    isLateRegistration: { type: Boolean, default: false },
     totalAmountDue: { type: Number, default: 0 },
     totalAmountPaid: { type: Number, default: 0 },
     remainingBalance: { type: Number, default: 0 },

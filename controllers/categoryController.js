@@ -124,13 +124,15 @@ const enrichCategoriesWithCounts = async (categories, eventId) => {
       };
     });
 
+    const resolvedFee = Number(cat.baseFee ?? cat.fee ?? cat.entryFee ?? cat.price ?? 0);
+
     return {
       ...cat,
       _id: cat._id,
       id: cat._id,
       name: cat.name,
-      baseFee: Number(cat.baseFee || cat.fee) || 2000,
-      fee: Number(cat.baseFee || cat.fee) || 2000,
+      baseFee: resolvedFee,
+      fee: Number(cat.fee ?? resolvedFee),
       enrolledAthletes: totalEnrolled,
       registeredAthletes: totalEnrolled,
       totalRegistered: totalEnrolled,
@@ -241,11 +243,13 @@ exports.createCategory = async (req, res) => {
           .map((s) => s.trim())
           .filter(Boolean);
 
+    const resolvedFee = Number(fee ?? baseFee ?? 0);
     const newCategory = await Category.create({
       eventId: cleanEventId || undefined,
       event: cleanEventId || undefined,
       name: String(name || 'Division').trim(),
-      baseFee: Number(baseFee || fee) || 2000,
+      baseFee: resolvedFee,
+      fee: resolvedFee,
       lateFee: Number(lateFee) || 0,
       baseFeeUSD: Number(baseFeeUSD) || 20,
       lateFeeUSD: Number(lateFeeUSD) || 5,
@@ -253,11 +257,22 @@ exports.createCategory = async (req, res) => {
       status: status || 'active',
     });
 
-    // Auto-link category to event's categories array
+    // Auto-link structured category to event's categories array
     if (cleanEventId && mongoose.Types.ObjectId.isValid(cleanEventId)) {
       try {
         await Event.findByIdAndUpdate(cleanEventId, {
-          $addToSet: { categories: newCategory._id },
+          $push: {
+            categories: {
+              _id: newCategory._id,
+              name: newCategory.name,
+              fee: newCategory.fee ?? newCategory.baseFee,
+              baseFee: newCategory.baseFee,
+              lateFee: newCategory.lateFee,
+              baseFeeUSD: newCategory.baseFeeUSD,
+              lateFeeUSD: newCategory.lateFeeUSD,
+              subcategories: newCategory.subcategories,
+            },
+          },
         });
       } catch (linkErr) {
         console.warn('Could not auto-link category to event:', linkErr.message);
@@ -304,9 +319,20 @@ exports.deleteCategory = async (req, res) => {
     const catId = req.params.id;
     await Category.findByIdAndDelete(catId);
 
-    // Pull from any event holding this category
+    // Pull from any event holding this category (supports both ObjectId and structured object entries)
     try {
-      await Event.updateMany({}, { $pull: { categories: catId } });
+      const pullFilters = [{ categories: catId }];
+      if (mongoose.Types.ObjectId.isValid(String(catId))) {
+        const objId = new mongoose.Types.ObjectId(String(catId));
+        pullFilters.push({ categories: objId });
+        pullFilters.push({ 'categories._id': objId });
+      }
+      pullFilters.push({ 'categories._id': String(catId) });
+      await Promise.all(
+        pullFilters.map((filter) =>
+          Event.updateMany({}, { $pull: filter })
+        )
+      );
     } catch (pullErr) {
       console.warn('Could not pull deleted category from events:', pullErr.message);
     }

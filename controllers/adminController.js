@@ -340,12 +340,15 @@ exports.getEventCategories = async (req, res) => {
         };
       });
 
+      const resolvedFee = Number(cat.baseFee ?? cat.fee ?? cat.entryFee ?? cat.price ?? 0);
+
       return {
         ...cat,
         _id: cat._id,
         id: cat._id,
         name: cat.name,
-        baseFee: Number(cat.baseFee || cat.fee) || 2000,
+        baseFee: resolvedFee,
+        fee: Number(cat.fee ?? resolvedFee),
         enrolledAthletes: totalEnrolled,
         registeredAthletes: totalEnrolled,
         totalRegistered: totalEnrolled,
@@ -556,6 +559,7 @@ exports.updateRegistrationAthlete = async (req, res) => {
       division,
       subDivision,
       belt,
+      categoryId,
       categoryName,
       selectedCategories,
       categories,
@@ -610,63 +614,251 @@ exports.updateRegistrationAthlete = async (req, res) => {
     }
 
     const ath = reg.athletes[athleteIndex];
-    if (name !== undefined) ath.name = name.trim();
+    if (name !== undefined) ath.name = String(name).trim();
     if (age !== undefined) ath.age = Number(age);
     if (gender !== undefined) ath.gender = gender;
     if (cnic !== undefined || cnicOrBForm !== undefined) {
-      const cleanCnic = (cnic || cnicOrBForm || '').trim();
+      const cleanCnic = String(cnic || cnicOrBForm || '').trim();
       ath.cnic = cleanCnic;
       ath.cnicOrBForm = cleanCnic;
     }
 
-    const resolvedSubCategory = subCategory !== undefined ? subCategory : division !== undefined ? division : belt;
-    if (resolvedSubCategory !== undefined) {
-      ath.subCategory = resolvedSubCategory;
-      ath.division = resolvedSubCategory;
-      ath.subDivision = resolvedSubCategory;
-      ath.belt = resolvedSubCategory;
+    // Load Event & Event Categories for validation and accurate fee recalculation
+    const rawEventId = reg.eventId?._id || reg.eventId;
+    const eventDoc = rawEventId && mongoose.Types.ObjectId.isValid(String(rawEventId))
+      ? await Event.findById(rawEventId).lean()
+      : null;
+
+    let eventCategories = [];
+    if (rawEventId && mongoose.Types.ObjectId.isValid(String(rawEventId))) {
+      const evObjId = new mongoose.Types.ObjectId(String(rawEventId));
+      eventCategories = await Category.find({
+        $or: [{ eventId: evObjId }, { event: evObjId }],
+      }).lean();
     }
-    if (categoryName !== undefined) ath.categoryName = categoryName;
-
-    const newCatName = categoryName || ath.categoryName || 'General';
-    const newSubCat = resolvedSubCategory || ath.subCategory || ath.division || ath.belt || 'Standard Open';
-
-    if (Array.isArray(selectedCategories) && selectedCategories.length > 0) {
-      ath.selectedCategories = selectedCategories;
-    } else if (Array.isArray(ath.selectedCategories) && ath.selectedCategories.length > 0) {
-      ath.selectedCategories = ath.selectedCategories.map((c) => {
-        if (typeof c === 'object' && c !== null) {
-          return {
-            ...c,
-            categoryName: newCatName || c.categoryName || c.name,
-            name: newCatName || c.name || c.categoryName,
-            subCategory: newSubCat || c.subCategory || c.division,
-            division: newSubCat || c.division || c.subCategory,
-          };
-        }
-        return c;
-      });
-    } else if (newCatName || newSubCat) {
-      ath.selectedCategories = [{ categoryName: newCatName, subCategory: newSubCat }];
+    if (eventCategories.length === 0 && Array.isArray(eventDoc?.categories)) {
+      eventCategories = eventDoc.categories.filter((c) => c && typeof c === 'object' && c.name);
     }
 
-    if (Array.isArray(categories) && categories.length > 0) {
-      ath.categories = categories;
-    } else if (Array.isArray(ath.categories) && ath.categories.length > 0) {
-      ath.categories = ath.categories.map((c) => {
-        if (typeof c === 'object' && c !== null) {
-          return {
-            ...c,
-            categoryName: newCatName || c.categoryName || c.name,
-            name: newCatName || c.name || c.categoryName,
-            subCategory: newSubCat || c.subCategory || c.division,
-            division: newSubCat || c.division || c.subCategory,
-          };
+    const isUSD = (reg.currency || reg.paymentCurrency || ath.currency || '').toUpperCase() === 'USD';
+    const findEventCategory = (cId, cName) => {
+      const idStr = cId ? String(cId).trim() : '';
+      const nameLower = cName ? String(cName).trim().toLowerCase() : '';
+      if (idStr) {
+        const byId = eventCategories.find((ec) => String(ec._id || ec.id || '') === idStr);
+        if (byId) return byId;
+      }
+      if (nameLower) {
+        const byName = eventCategories.find(
+          (ec) => String(ec.name || ec.title || '').trim().toLowerCase() === nameLower
+        );
+        if (byName) return byName;
+      }
+      return null;
+    };
+
+    const existingAthleteCatNames = new Set(
+      [
+        ...(Array.isArray(ath.selectedCategories) ? ath.selectedCategories : []),
+        ...(Array.isArray(ath.categories) ? ath.categories : []),
+      ]
+        .map((c) => (typeof c === 'object' && c !== null ? c.categoryName || c.name || '' : ''))
+        .filter(Boolean)
+        .map((n) => String(n).trim().toLowerCase())
+    );
+    if (ath.categoryName) existingAthleteCatNames.add(String(ath.categoryName).trim().toLowerCase());
+
+    const incomingRawList =
+      Array.isArray(selectedCategories) && selectedCategories.length > 0
+        ? selectedCategories
+        : Array.isArray(categories) && categories.length > 0
+        ? categories
+        : null;
+
+    if (incomingRawList) {
+      const normalizedCategories = [];
+      for (const item of incomingRawList) {
+        const rawId = typeof item === 'object' && item !== null
+          ? (item.categoryId || item._id || item.id || '')
+          : item;
+        const rawName = typeof item === 'object' && item !== null
+          ? (item.categoryName || item.name || item.title || '').trim()
+          : '';
+        const rawSub = typeof item === 'object' && item !== null
+          ? (item.subCategory || item.selectedSubcategory || item.division || item.subDivision || '').trim()
+          : '';
+
+        const matchedEvCat = findEventCategory(rawId, rawName);
+
+        if (eventCategories.length > 0 && !matchedEvCat) {
+          const isLegacyExisting = rawName && existingAthleteCatNames.has(rawName.toLowerCase());
+          if (!isLegacyExisting) {
+            return res.status(400).json({
+              success: false,
+              message: `Category "${rawName || rawId}" does not belong to this tournament event.`,
+            });
+          }
         }
-        return c;
+
+        const resolvedId = matchedEvCat
+          ? String(matchedEvCat._id || matchedEvCat.id || rawId || '')
+          : String(rawId || '');
+        const resolvedName = matchedEvCat
+          ? String(matchedEvCat.name || matchedEvCat.title || rawName)
+          : (rawName || 'General');
+        const resolvedSub = rawSub || ath.subCategory || ath.division || 'Standard Open';
+
+        const resolvedFee = matchedEvCat
+          ? (isUSD
+              ? (Number(matchedEvCat.baseFeeUSD) > 0 ? Number(matchedEvCat.baseFeeUSD) : 20)
+              : Number(matchedEvCat.fee ?? matchedEvCat.baseFee ?? matchedEvCat.entryFee ?? matchedEvCat.price ?? 0))
+          : Number(item?.fee ?? 0);
+
+        const resolvedLateFee = matchedEvCat
+          ? (isUSD
+              ? Number(matchedEvCat.lateFeeUSD ?? eventDoc?.lateFeeUSD ?? 5)
+              : Number(matchedEvCat.lateFee ?? eventDoc?.lateFee ?? 0))
+          : Number(item?.lateFee ?? eventDoc?.lateFee ?? 0);
+
+        const isDuplicate = normalizedCategories.some(
+          (nc) =>
+            ((nc.categoryId && resolvedId && String(nc.categoryId) === String(resolvedId)) ||
+              nc.categoryName.toLowerCase() === resolvedName.toLowerCase()) &&
+            nc.subCategory.toLowerCase() === resolvedSub.toLowerCase()
+        );
+        if (isDuplicate) continue;
+
+        normalizedCategories.push({
+          categoryId: resolvedId || undefined,
+          _id: resolvedId || undefined,
+          id: resolvedId || undefined,
+          categoryName: resolvedName,
+          name: resolvedName,
+          subCategory: resolvedSub,
+          selectedSubcategory: resolvedSub,
+          division: resolvedSub,
+          fee: resolvedFee,
+          lateFee: resolvedLateFee,
+          currency: isUSD ? 'USD' : 'PKR',
+        });
+      }
+
+      if (normalizedCategories.length === 0) {
+        return res.status(400).json({
+          success: false,
+          message: 'Athlete must have at least one valid category.',
+        });
+      }
+
+      ath.selectedCategories = normalizedCategories;
+      ath.categories = normalizedCategories;
+      ath.categoryId = normalizedCategories[0].categoryId || null;
+      ath.categoryName = normalizedCategories[0].categoryName;
+      ath.subCategory = normalizedCategories[0].subCategory;
+      ath.selectedSubcategory = normalizedCategories[0].subCategory;
+      ath.division = normalizedCategories[0].subCategory;
+      ath.subDivision = normalizedCategories[0].subCategory;
+      ath.belt = normalizedCategories[0].subCategory;
+    } else {
+      // Legacy single-category update fallback (when caller only sends categoryName / subCategory)
+      const resolvedSubCategory = subCategory !== undefined ? subCategory : division !== undefined ? division : belt;
+      if (resolvedSubCategory !== undefined) {
+        ath.subCategory = resolvedSubCategory;
+        ath.selectedSubcategory = resolvedSubCategory;
+        ath.division = resolvedSubCategory;
+        ath.subDivision = resolvedSubCategory;
+        ath.belt = resolvedSubCategory;
+      }
+      if (categoryName !== undefined) ath.categoryName = categoryName;
+      if (categoryId !== undefined) ath.categoryId = categoryId;
+
+      const newCatName = categoryName || ath.categoryName || 'General';
+      const newSubCat = resolvedSubCategory || ath.subCategory || ath.division || ath.belt || 'Standard Open';
+      const matchedEvCat = findEventCategory(categoryId, newCatName);
+
+      if (Array.isArray(ath.selectedCategories) && ath.selectedCategories.length > 0) {
+        ath.selectedCategories = ath.selectedCategories.map((c, idx) => {
+          if (idx === 0 && typeof c === 'object' && c !== null) {
+            return {
+              ...c,
+              categoryId: matchedEvCat ? String(matchedEvCat._id || matchedEvCat.id || c.categoryId || '') : c.categoryId,
+              categoryName: newCatName || c.categoryName || c.name,
+              name: newCatName || c.name || c.categoryName,
+              subCategory: newSubCat || c.subCategory || c.division,
+              division: newSubCat || c.division || c.subCategory,
+              fee: matchedEvCat
+                ? (isUSD ? (Number(matchedEvCat.baseFeeUSD) || 20) : Number(matchedEvCat.fee ?? matchedEvCat.baseFee ?? c.fee ?? 0))
+                : Number(c.fee ?? 0),
+            };
+          }
+          return c;
+        });
+        ath.categories = ath.selectedCategories;
+      } else if (newCatName || newSubCat) {
+        const singleEntry = {
+          categoryId: matchedEvCat ? String(matchedEvCat._id || matchedEvCat.id || '') : undefined,
+          categoryName: matchedEvCat ? matchedEvCat.name : newCatName,
+          name: matchedEvCat ? matchedEvCat.name : newCatName,
+          subCategory: newSubCat,
+          division: newSubCat,
+          fee: matchedEvCat
+            ? (isUSD ? (Number(matchedEvCat.baseFeeUSD) || 20) : Number(matchedEvCat.fee ?? matchedEvCat.baseFee ?? 0))
+            : 0,
+        };
+        ath.selectedCategories = [singleEntry];
+        ath.categories = [singleEntry];
+      }
+    }
+
+    // Recalculate registration fees dynamically across all athletes
+    let recalculatedBase = 0;
+    let recalculatedLate = 0;
+    const isRegLate = Boolean(reg.isLateRegistration || (Number(reg.lateFee) > 0));
+
+    (reg.athletes || []).forEach((a) => {
+      const aCats = Array.isArray(a.selectedCategories) && a.selectedCategories.length > 0
+        ? a.selectedCategories
+        : Array.isArray(a.categories) && a.categories.length > 0
+        ? a.categories
+        : [];
+
+      aCats.forEach((c) => {
+        if (typeof c === 'object' && c !== null) {
+          const matched = findEventCategory(c.categoryId || c._id || c.id, c.categoryName || c.name);
+          const cFee = c.fee !== undefined && c.fee !== null && !isNaN(Number(c.fee))
+            ? Number(c.fee)
+            : matched
+            ? (isUSD ? (Number(matched.baseFeeUSD) || 20) : Number(matched.fee ?? matched.baseFee ?? 0))
+            : 0;
+          const cLate = c.lateFee !== undefined && c.lateFee !== null && !isNaN(Number(c.lateFee))
+            ? Number(c.lateFee)
+            : matched
+            ? (isUSD ? Number(matched.lateFeeUSD ?? eventDoc?.lateFeeUSD ?? 5) : Number(matched.lateFee ?? eventDoc?.lateFee ?? 0))
+            : Number(eventDoc?.lateFee ?? 0);
+          recalculatedBase += cFee;
+          if (isRegLate) recalculatedLate += cLate;
+        } else if (c) {
+          const matched = findEventCategory(c, '');
+          if (matched) {
+            recalculatedBase += isUSD ? (Number(matched.baseFeeUSD) || 20) : Number(matched.fee ?? matched.baseFee ?? 0);
+            if (isRegLate) recalculatedLate += isUSD ? Number(matched.lateFeeUSD ?? 5) : Number(matched.lateFee ?? eventDoc?.lateFee ?? 0);
+          }
+        }
       });
-    } else if (newCatName || newSubCat) {
-      ath.categories = [{ categoryName: newCatName, subCategory: newSubCat }];
+    });
+
+    if (recalculatedBase > 0 || incomingRawList) {
+      const newTotalDue = recalculatedBase + recalculatedLate;
+      reg.baseAmount = recalculatedBase;
+      reg.lateFee = recalculatedLate;
+      reg.totalAmountDue = newTotalDue;
+      const alreadyPaid = Number(reg.totalAmountPaid) || 0;
+      const isDraftOrUnpaid =
+        (reg.registrationStatus || '').toLowerCase() === 'draft' ||
+        (reg.paymentStatus || '').toLowerCase() === 'unpaid';
+      reg.remainingBalance = isDraftOrUnpaid
+        ? newTotalDue
+        : Math.max(0, newTotalDue - alreadyPaid);
     }
 
     reg.markModified('athletes');
@@ -678,7 +870,7 @@ exports.updateRegistrationAthlete = async (req, res) => {
 
     return res.status(200).json({
       success: true,
-      message: 'Athlete information updated successfully.',
+      message: 'Athlete information and categories updated successfully.',
       data: formatRegistrationForAdmin(populated.toObject()),
     });
   } catch (error) {

@@ -75,6 +75,8 @@ async function uploadVideoToYouTube({ filePath, title, description }) {
   const youtube = google.youtube({ version: 'v3', auth });
 
   let res;
+  const mediaStream = fs.createReadStream(filePath);
+  mediaStream.on('error', () => {});
   try {
     res = await youtube.videos.insert({
       part: 'snippet,status',
@@ -88,7 +90,7 @@ async function uploadVideoToYouTube({ filePath, title, description }) {
         },
       },
       media: {
-        body: fs.createReadStream(filePath),
+        body: mediaStream,
       },
     });
   } catch (err) {
@@ -99,6 +101,10 @@ async function uploadVideoToYouTube({ filePath, title, description }) {
       );
     }
     throw err;
+  } finally {
+    if (!mediaStream.destroyed) {
+      mediaStream.destroy();
+    }
   }
 
   const videoId = res.data?.id;

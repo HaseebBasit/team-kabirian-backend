@@ -19,22 +19,41 @@ exports.getPublicEvents = async (_req, res) => {
       .lean();
 
     const ids = events.map((event) => event._id);
-    const categoryRows = ids.length
-      ? await Category.find({ eventId: { $in: ids } })
+    const embeddedCatIds = [];
+    for (const ev of events) {
+      for (const c of ev.categories || []) {
+        const cid = c && typeof c === 'object' ? c._id : c;
+        if (cid && mongoose.Types.ObjectId.isValid(String(cid))) {
+          embeddedCatIds.push(new mongoose.Types.ObjectId(String(cid)));
+        }
+      }
+    }
+
+    const categoryRows = (ids.length || embeddedCatIds.length)
+      ? await Category.find({
+          $or: [
+            ...(ids.length ? [{ eventId: { $in: ids } }, { event: { $in: ids } }] : []),
+            ...(embeddedCatIds.length ? [{ _id: { $in: embeddedCatIds } }] : []),
+          ],
+        })
           .select('_id eventId event name')
           .lean()
       : [];
     const categoriesByEvent = new Map();
+    const categoryNameById = new Map(categoryRows.map((c) => [String(c._id), c.name]));
     const addCategory = (eventId, cat) => {
       if (!eventId || !cat) return;
       const key = String(eventId);
       if (!categoriesByEvent.has(key)) categoriesByEvent.set(key, []);
       const list = categoriesByEvent.get(key);
       const catId = String(cat._id || cat);
+      const resolvedName =
+        (typeof cat === 'object' ? cat.name : null) || categoryNameById.get(catId) || '';
+      if (!resolvedName) return;
       if (!list.some((c) => String(c._id || c) === catId)) {
         list.push({
-          _id: cat._id || catId,
-          name: cat.name || 'Category',
+          _id: (typeof cat === 'object' && cat._id) ? cat._id : catId,
+          name: resolvedName,
         });
       }
     };
@@ -157,15 +176,17 @@ const enrichEventCategories = (categories, registrations) => {
       };
     });
 
+    const resolvedFee = Number(cat.baseFee ?? cat.fee ?? cat.entryFee ?? cat.price ?? 0);
+
     return {
       ...cat,
       _id: cat._id,
       id: cat._id,
       name: cat.name,
-      baseFee: cat.baseFee !== undefined ? Number(cat.baseFee) : (cat.fee !== undefined ? Number(cat.fee) : 1000),
-      fee: cat.fee !== undefined ? Number(cat.fee) : (cat.baseFee !== undefined ? Number(cat.baseFee) : 1000),
-      price: cat.price !== undefined ? Number(cat.price) : (cat.baseFee !== undefined ? Number(cat.baseFee) : 1000),
-      entryFee: cat.entryFee !== undefined ? Number(cat.entryFee) : (cat.baseFee !== undefined ? Number(cat.baseFee) : 1000),
+      baseFee: resolvedFee,
+      fee: Number(cat.fee ?? resolvedFee),
+      price: Number(cat.price ?? resolvedFee),
+      entryFee: Number(cat.entryFee ?? resolvedFee),
       enrolledAthletes: totalEnrolled,
       registeredAthletes: totalEnrolled,
       totalRegistered: totalEnrolled,
@@ -197,7 +218,7 @@ exports.getEvents = async (req, res) => {
     const populatedEvents = events.map((ev) => {
       const evIdStr = ev._id.toString();
 
-      const matchedCategories = allCategories.filter((cat) => {
+      let matchedCategories = allCategories.filter((cat) => {
         const catEventId =
           cat.eventId?._id?.toString() ||
           cat.eventId?.toString() ||
@@ -217,6 +238,10 @@ exports.getEvents = async (req, res) => {
 
         return false;
       });
+
+      if (matchedCategories.length === 0 && Array.isArray(ev.categories) && ev.categories.length > 0) {
+        matchedCategories = ev.categories.filter((c) => c && typeof c === 'object' && c.name);
+      }
 
       const eventRegs = allRegistrations.filter((reg) => {
         const regEvId =
@@ -308,7 +333,7 @@ exports.getEventById = async (req, res) => {
       }).lean(),
     ]);
 
-    const eventCategories = allCategories.filter((cat) => {
+    let eventCategories = allCategories.filter((cat) => {
       const cId =
         cat.eventId?._id?.toString() ||
         cat.eventId?.toString() ||
@@ -317,6 +342,14 @@ exports.getEventById = async (req, res) => {
         cat.tournamentId?.toString();
       return cId === eventIdStr;
     });
+
+    if (eventCategories.length === 0 && Array.isArray(event.categories) && event.categories.length > 0) {
+      const embeddedIds = event.categories.map((c) => (c && c._id ? String(c._id) : String(c)));
+      eventCategories = allCategories.filter((cat) => embeddedIds.includes(String(cat._id)));
+      if (eventCategories.length === 0) {
+        eventCategories = event.categories.filter((c) => c && typeof c === 'object' && c.name);
+      }
+    }
 
     // Enrich categories with live enrolled athletes & sub-divisions
     const enrichedCategories = enrichEventCategories(eventCategories, eventRegistrations);
@@ -334,7 +367,7 @@ exports.getEventById = async (req, res) => {
     const isLateFeeActive = lateCutoff ? now > new Date(lateCutoff) : false;
 
     const formattedCategories = enrichedCategories.map((cat) => {
-      const baseFee = Number(cat.baseFee || cat.fee) || 2000;
+      const baseFee = Number(cat.baseFee ?? cat.fee ?? 0);
       const lateFee = Number(cat.lateFee) || Number(event.lateFee) || 0;
       return {
         ...cat,
@@ -462,7 +495,7 @@ exports.createEvent = async (req, res) => {
     });
 
     const categoryList = Array.isArray(categories) ? categories : [];
-    let createdCategoryIds = [];
+    const createdCategoryDocs = [];
 
     if (categoryList.length > 0) {
       for (const cat of categoryList) {
@@ -473,21 +506,34 @@ exports.createEvent = async (req, res) => {
               .map((s) => s.trim())
               .filter(Boolean);
 
+        const resolvedFee = Number(cat.fee ?? cat.baseFee ?? 0);
         const newCat = await Category.create({
           eventId: event._id,
           event: event._id,
           name: (cat.name || 'Category').trim(),
-          baseFee: Number(cat.baseFee || cat.fee) || 2000,
+          baseFee: resolvedFee,
+          fee: resolvedFee,
           lateFee: Number(cat.lateFee) || Number(lateFee) || 0,
+          baseFeeUSD: Number(cat.baseFeeUSD) || 20,
+          lateFeeUSD: Number(cat.lateFeeUSD) || 5,
           lateFeeStartDate: finalLateFeeStartDate,
           subcategories: subcats.length > 0 ? subcats : ['white', 'blue', 'green'],
           status: 'active',
         });
 
-        createdCategoryIds.push(newCat._id);
+        createdCategoryDocs.push({
+          _id: newCat._id,
+          name: newCat.name,
+          fee: newCat.fee,
+          baseFee: newCat.baseFee,
+          lateFee: newCat.lateFee,
+          baseFeeUSD: newCat.baseFeeUSD,
+          lateFeeUSD: newCat.lateFeeUSD,
+          subcategories: newCat.subcategories,
+        });
       }
 
-      event.categories = createdCategoryIds;
+      event.categories = createdCategoryDocs;
       await event.save();
     }
 
@@ -617,7 +663,7 @@ exports.updateEvent = async (req, res) => {
 
     if (Array.isArray(categories)) {
       const finalLateCutoff = safeDate(event.lateFeeStartDate) || safeDate(event.standardDeadline) || undefined;
-      const updatedCatIds = [];
+      const updatedStructuredCats = [];
 
       const existingDbCategories = await Category.find({
         $or: [{ eventId: event._id }, { event: event._id }],
@@ -641,14 +687,17 @@ exports.updateEvent = async (req, res) => {
               .filter(Boolean);
 
         const hasValidId = cat._id && mongoose.Types.ObjectId.isValid(String(cat._id));
+        const resolvedFee = Number(cat.fee ?? cat.baseFee ?? 0);
 
         if (hasValidId) {
           const updatedCat = await Category.findByIdAndUpdate(
             cat._id,
             {
               name: (cat.name || 'Category').trim(),
-              baseFee: Number(cat.baseFee || cat.fee) || 2000,
-              fee: Number(cat.baseFee || cat.fee) || 2000,
+              baseFee: resolvedFee,
+              fee: resolvedFee,
+              price: resolvedFee,
+              entryFee: resolvedFee,
               lateFee: Number(cat.lateFee) || Number(event.lateFee) || 0,
               baseFeeUSD: Number(cat.baseFeeUSD) || 20,
               lateFeeUSD: Number(cat.lateFeeUSD) || 5,
@@ -657,14 +706,25 @@ exports.updateEvent = async (req, res) => {
             },
             { new: true, runValidators: true }
           );
-          if (updatedCat) updatedCatIds.push(updatedCat._id);
+          if (updatedCat) {
+            updatedStructuredCats.push({
+              _id: updatedCat._id,
+              name: updatedCat.name,
+              fee: updatedCat.fee ?? updatedCat.baseFee,
+              baseFee: updatedCat.baseFee,
+              lateFee: updatedCat.lateFee,
+              baseFeeUSD: updatedCat.baseFeeUSD,
+              lateFeeUSD: updatedCat.lateFeeUSD,
+              subcategories: updatedCat.subcategories,
+            });
+          }
         } else {
           const newCat = await Category.create({
             eventId: event._id,
             event: event._id,
             name: (cat.name || 'Category').trim(),
-            baseFee: Number(cat.baseFee || cat.fee) || 2000,
-            fee: Number(cat.baseFee || cat.fee) || 2000,
+            baseFee: resolvedFee,
+            fee: resolvedFee,
             lateFee: Number(cat.lateFee) || Number(event.lateFee) || 0,
             baseFeeUSD: Number(cat.baseFeeUSD) || 20,
             lateFeeUSD: Number(cat.lateFeeUSD) || 5,
@@ -672,11 +732,20 @@ exports.updateEvent = async (req, res) => {
             subcategories: subcats.length > 0 ? subcats : ['white', 'blue', 'green'],
             status: 'active',
           });
-          updatedCatIds.push(newCat._id);
+          updatedStructuredCats.push({
+            _id: newCat._id,
+            name: newCat.name,
+            fee: newCat.fee ?? newCat.baseFee,
+            baseFee: newCat.baseFee,
+            lateFee: newCat.lateFee,
+            baseFeeUSD: newCat.baseFeeUSD,
+            lateFeeUSD: newCat.lateFeeUSD,
+            subcategories: newCat.subcategories,
+          });
         }
       }
 
-      event.categories = updatedCatIds;
+      event.categories = updatedStructuredCats;
     }
 
     await event.save();

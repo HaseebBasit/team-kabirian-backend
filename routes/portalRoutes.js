@@ -12,6 +12,7 @@ const adminController = require('../controllers/adminController');
 const videoController = require('../controllers/videoController');
 const videoUpload = require('../middlewares/videoUploadMiddleware');
 const { extractYouTubeId, normalizeVideoUrl } = require('../utils/youtubeService');
+const { detectVideoProvider } = require('../utils/videoStorageService');
 
 // Middlewares
 const { protect, adminOnly, ownsRegistration } = require('../middlewares/authMiddleware');
@@ -22,25 +23,52 @@ const OBJECT_ID_RE = /^[a-f\d]{24}$/i;
 // Server-side price floor: sum of the official fee of every athlete-category selection,
 // mirroring the frontend pricing (PKR: baseFee/fee/entryFee, USD: baseFeeUSD or 20).
 // Client-sent totals can never be lower than this.
-const computeServerBaseFee = async (athletes, isUSD) => {
+const computeServerBaseFee = async (athletes, isUSD, targetEvent = null) => {
   const ids = [];
+  const selectedEntries = [];
   (Array.isArray(athletes) ? athletes : []).forEach((ath) => {
     (ath?.selectedCategories || ath?.categories || []).forEach((c) => {
+      selectedEntries.push(c);
       const id = typeof c === 'object' && c !== null ? c.categoryId || c._id || c.id : c;
       if (id && OBJECT_ID_RE.test(String(id))) ids.push(String(id));
     });
   });
-  if (ids.length === 0) return 0;
-  const cats = await Category.find({ _id: { $in: [...new Set(ids)] } })
-    .select('baseFee fee entryFee baseFeeUSD')
-    .lean();
+  if (selectedEntries.length === 0) return 0;
+
+  const cats = ids.length > 0
+    ? await Category.find({ _id: { $in: [...new Set(ids)] } })
+        .select('baseFee fee entryFee baseFeeUSD')
+        .lean()
+    : [];
   const feeMap = {};
   cats.forEach((c) => {
     feeMap[String(c._id)] = isUSD
       ? Number(c.baseFeeUSD) > 0 ? Number(c.baseFeeUSD) : 20
-      : Number(c.baseFee ?? c.fee ?? c.entryFee) || 0;
+      : Number(c.baseFee ?? c.fee ?? c.entryFee ?? 0);
   });
-  return ids.reduce((sum, id) => sum + (feeMap[id] || 0), 0);
+
+  const embeddedFeeByName = {};
+  if (Array.isArray(targetEvent?.categories)) {
+    targetEvent.categories.forEach((c) => {
+      if (c && typeof c === 'object') {
+        const feeVal = isUSD
+          ? Number(c.baseFeeUSD) > 0 ? Number(c.baseFeeUSD) : 20
+          : Number(c.fee ?? c.baseFee ?? c.entryFee ?? c.price ?? 0);
+        if (c._id) feeMap[String(c._id)] = feeMap[String(c._id)] ?? feeVal;
+        if (c.name) embeddedFeeByName[String(c.name).trim().toLowerCase()] = feeVal;
+      }
+    });
+  }
+
+  return selectedEntries.reduce((sum, entry) => {
+    const id = typeof entry === 'object' && entry !== null ? entry.categoryId || entry._id || entry.id : entry;
+    const name = typeof entry === 'object' && entry !== null ? (entry.categoryName || entry.name || '') : '';
+    if (id && feeMap[String(id)] !== undefined) return sum + feeMap[String(id)];
+    if (name && embeddedFeeByName[String(name).trim().toLowerCase()] !== undefined) {
+      return sum + embeddedFeeByName[String(name).trim().toLowerCase()];
+    }
+    return sum;
+  }, 0);
 };
 
 // Helper to enrich athletes in registrations with human-readable category details
@@ -245,19 +273,25 @@ router.get('/events', protect, async (req, res) => {
       });
 
       if (!matched.length && Array.isArray(ev.categories) && ev.categories.length > 0) {
-        const idStrings = ev.categories.map((c) => (c._id ? c._id.toString() : c.toString()));
+        const idStrings = ev.categories.map((c) => (c && c._id ? c._id.toString() : String(c)));
         matched = allCategories.filter((c) => idStrings.includes(c._id.toString()));
+        if (!matched.length) {
+          matched = ev.categories.filter((c) => c && typeof c === 'object' && c.name);
+        }
       }
 
-      const enrichedCategories = matched.map((c) => ({
-        ...c,
-        fee: c.fee !== undefined ? c.fee : (c.baseFee !== undefined ? c.baseFee : 1000),
-        price: c.price !== undefined ? c.price : (c.baseFee !== undefined ? c.baseFee : 1000),
-        entryFee: c.entryFee !== undefined ? c.entryFee : (c.baseFee !== undefined ? c.baseFee : 1000),
-        baseFee: c.baseFee !== undefined ? c.baseFee : (c.fee !== undefined ? c.fee : 1000),
-        subCategories: c.subcategories || c.subCategories || [],
-        subcategories: c.subcategories || c.subCategories || [],
-      }));
+      const enrichedCategories = matched.map((c) => {
+        const resolvedFee = Number(c.fee ?? c.baseFee ?? c.entryFee ?? c.price ?? 0);
+        return {
+          ...c,
+          fee: resolvedFee,
+          price: Number(c.price ?? resolvedFee),
+          entryFee: Number(c.entryFee ?? resolvedFee),
+          baseFee: Number(c.baseFee ?? resolvedFee),
+          subCategories: c.subcategories || c.subCategories || [],
+          subcategories: c.subcategories || c.subCategories || [],
+        };
+      });
 
       const bName = ev.bankName || ev.bankDetails?.bankName || '';
       const aTitle = ev.accountTitle || ev.bankDetails?.accountTitle || '';
@@ -491,10 +525,11 @@ router.put('/registrations/:id', protect, ownsRegistration('id'), async (req, re
           isInternational: isInt,
           categories: formattedCats,
           selectedCategories: formattedCats,
-          videoUrl: ath.videoUrl || '',
+          videoUrl: ath.videoUrl || null,
+          videoProvider: ath.videoProvider || null,
+          youtubeId: ath.youtubeId || null,
           submissionVideoUrl: ath.submissionVideoUrl || '',
           youtubeUrl: ath.youtubeUrl || '',
-          youtubeId: ath.youtubeId || '',
           videoStatus: ath.videoStatus || 'pending',
         };
       });
@@ -607,7 +642,7 @@ router.post('/registrations', protect, async (req, res) => {
     if (!eventId || !OBJECT_ID_RE.test(String(eventId))) {
       return res.status(400).json({ success: false, message: 'A valid event ID is required.' });
     }
-    const targetEvent = await Event.findById(eventId).select('status').lean();
+    const targetEvent = await Event.findById(eventId).select('status categories').lean();
     if (!targetEvent) {
       return res.status(404).json({ success: false, message: 'Event not found.' });
     }
@@ -723,13 +758,15 @@ router.post('/registrations', protect, async (req, res) => {
         subCategory: subDivisionName,
         division: subDivisionName,
         belt: ath.belt || 'white',
-        videoUrl: '',
+        videoUrl: null,
+        videoProvider: null,
+        youtubeId: null,
         submissionVideoUrl: '',
         videoStatus: 'pending',
       };
     });
 
-    const serverBase = await computeServerBaseFee(sanitizedAthletes, String(req.body.currency || '').toUpperCase() === 'USD');
+    const serverBase = await computeServerBaseFee(sanitizedAthletes, String(req.body.currency || '').toUpperCase() === 'USD', targetEvent);
     const safeBase = Math.max(Math.max(0, Number(baseAmount) || 0), serverBase);
     const safeLate = Math.max(0, Number(lateFee) || 0);
     const finalTotalDue = Math.max(Number(clientTotalDue) || Number(req.body.totalAmount) || 0, safeBase + safeLate);
@@ -843,21 +880,27 @@ const saveAthleteVideoHandler = async (req, res) => {
 
     const extractedYtId = extractYouTubeId(videoUrl);
     const finalVideoUrl = extractedYtId ? `https://www.youtube.com/watch?v=${extractedYtId}` : normalizeVideoUrl(videoUrl);
-    const finalYoutubeId = extractedYtId || '';
+    const finalYoutubeId = extractedYtId || null;
+    const finalVideoProvider = detectVideoProvider(finalVideoUrl, finalYoutubeId);
 
     let updated = false;
+
+    const applyVideoToAthlete = (ath) => {
+      ath.videoUrl = finalVideoUrl;
+      ath.videoProvider = finalVideoProvider;
+      ath.youtubeId = finalYoutubeId;
+      ath.submissionVideoUrl = finalVideoUrl;
+      ath.youtubeUrl = finalYoutubeId ? finalVideoUrl : '';
+      ath.videoStatus = 'submitted';
+      ath.submissionDate = new Date();
+    };
 
     if (Array.isArray(reg.athletes) && reg.athletes.length > 0) {
       // 1. Athlete ID se match karein
       if (athleteId) {
         reg.athletes.forEach((ath) => {
           if (ath._id && String(ath._id) === String(athleteId)) {
-            ath.videoUrl = finalVideoUrl;
-            ath.submissionVideoUrl = finalVideoUrl;
-            ath.youtubeUrl = finalVideoUrl;
-            ath.youtubeId = finalYoutubeId;
-            ath.videoStatus = 'submitted';
-            ath.submissionDate = new Date();
+            applyVideoToAthlete(ath);
             updated = true;
           }
         });
@@ -865,13 +908,7 @@ const saveAthleteVideoHandler = async (req, res) => {
 
       // 2. Index se match karein
       if (!updated && athleteIndex !== undefined && reg.athletes[Number(athleteIndex)]) {
-        const targetAth = reg.athletes[Number(athleteIndex)];
-        targetAth.videoUrl = finalVideoUrl;
-        targetAth.submissionVideoUrl = finalVideoUrl;
-        targetAth.youtubeUrl = finalVideoUrl;
-        targetAth.youtubeId = finalYoutubeId;
-        targetAth.videoStatus = 'submitted';
-        targetAth.submissionDate = new Date();
+        applyVideoToAthlete(reg.athletes[Number(athleteIndex)]);
         updated = true;
       }
 
@@ -881,12 +918,7 @@ const saveAthleteVideoHandler = async (req, res) => {
           (a) => a.name && a.name.trim().toLowerCase() === String(athleteName).trim().toLowerCase()
         );
         if (targetAth) {
-          targetAth.videoUrl = finalVideoUrl;
-          targetAth.submissionVideoUrl = finalVideoUrl;
-          targetAth.youtubeUrl = finalVideoUrl;
-          targetAth.youtubeId = finalYoutubeId;
-          targetAth.videoStatus = 'submitted';
-          targetAth.submissionDate = new Date();
+          applyVideoToAthlete(targetAth);
           updated = true;
         }
       }
@@ -901,6 +933,7 @@ const saveAthleteVideoHandler = async (req, res) => {
       success: true,
       message: 'Video saved for this athlete.',
       videoUrl: finalVideoUrl,
+      videoProvider: finalVideoProvider,
       youtubeId: finalYoutubeId,
       data: reg,
     });
@@ -1152,11 +1185,11 @@ router.put('/change-password', protect, async (req, res) => {
 router.put('/registrations/:regId/video', protect, ownsRegistration('regId'), saveAthleteVideoHandler);
 router.put('/portal/registrations/:regId/video', protect, ownsRegistration('regId'), saveAthleteVideoHandler);
 
-// Video Upload via YouTube Data API v3 (Unlisted mode)
-router.post('/registrations/:regId/video-upload', protect, ownsRegistration('regId'), videoUpload.single('video'), videoController.uploadAthleteVideo);
-router.post('/registrations/:regId/athlete-video', protect, ownsRegistration('regId'), videoUpload.single('video'), videoController.uploadAthleteVideo);
-router.post('/portal/registrations/:regId/video-upload', protect, ownsRegistration('regId'), videoUpload.single('video'), videoController.uploadAthleteVideo);
-router.post('/portal/registrations/:regId/athlete-video', protect, ownsRegistration('regId'), videoUpload.single('video'), videoController.uploadAthleteVideo);
+// 3-Tier Resilient Video Upload (Cloudflare R2 -> YouTube Unlisted -> Cloudinary)
+router.post('/registrations/:regId/video-upload', protect, ownsRegistration('regId'), videoController.setVideoUploadTimeout, videoUpload.single('video'), videoController.uploadAthleteVideo);
+router.post('/registrations/:regId/athlete-video', protect, ownsRegistration('regId'), videoController.setVideoUploadTimeout, videoUpload.single('video'), videoController.uploadAthleteVideo);
+router.post('/portal/registrations/:regId/video-upload', protect, ownsRegistration('regId'), videoController.setVideoUploadTimeout, videoUpload.single('video'), videoController.uploadAthleteVideo);
+router.post('/portal/registrations/:regId/athlete-video', protect, ownsRegistration('regId'), videoController.setVideoUploadTimeout, videoUpload.single('video'), videoController.uploadAthleteVideo);
 
 router.get('/notifications', protect, portalController.getPortalNotifications);
 router.patch('/notifications/read-all', protect, portalController.markPortalNotificationsRead);

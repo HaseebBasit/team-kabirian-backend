@@ -33,7 +33,9 @@ const eventSchema = new mongoose.Schema(
       qrCodeUrl: { type: String, default: '' },
     },
     status: { type: String, enum: ['upcoming', 'live', 'closed', 'ended'], default: 'upcoming' },
-    categories: [{ type: mongoose.Schema.Types.ObjectId, ref: 'Category' }],
+    // Stores structured category objects ({ _id, name, fee, baseFee, lateFee, baseFeeUSD, lateFeeUSD, subcategories })
+    // while remaining backwards-compatible with legacy ObjectId references.
+    categories: [{ type: mongoose.Schema.Types.Mixed }],
     // Video submission lock controls (default: LOCKED for all events)
     videoSubmissionsOpen: { type: Boolean, default: false },
     isVideoUnlocked: { type: Boolean, default: false },

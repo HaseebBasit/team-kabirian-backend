@@ -1,16 +1,30 @@
 const fs = require('fs');
 const Event = require('../models/Event');
 const Registration = require('../models/Registration');
-const { uploadVideoToYouTube, extractYouTubeId, normalizeVideoUrl } = require('../utils/youtubeService');
+const { extractYouTubeId, normalizeVideoUrl } = require('../utils/youtubeService');
+const { uploadVideoWithFailover, detectVideoProvider } = require('../utils/videoStorageService');
+
+const VIDEO_UPLOAD_TIMEOUT_MS = 300000; // 5 minutes
 
 /**
- * Uploads athlete performance video directly to YouTube (Unlisted)
- * and permanently binds videoUrl + youtubeId to the specific athlete in MongoDB.
+ * Middleware to ensure 5-minute request/response timeout before Multer streams large videos.
+ */
+exports.setVideoUploadTimeout = (req, res, next) => {
+  if (req.setTimeout) req.setTimeout(VIDEO_UPLOAD_TIMEOUT_MS);
+  if (res.setTimeout) res.setTimeout(VIDEO_UPLOAD_TIMEOUT_MS);
+  next();
+};
+
+/**
+ * Uploads athlete performance video using the 3-tier resilient waterfall:
+ *   1. Cloudflare R2 (Primary)
+ *   2. YouTube Data API v3 Unlisted (Backup 1)
+ *   3. Cloudinary (Backup 2)
+ * and permanently binds videoUrl + videoProvider + youtubeId to the athlete in MongoDB.
  */
 exports.uploadAthleteVideo = async (req, res) => {
-  // Allow up to 10 minutes for large video uploads & YouTube streaming
-  if (req.setTimeout) req.setTimeout(600000);
-  if (res.setTimeout) res.setTimeout(600000);
+  if (req.setTimeout) req.setTimeout(VIDEO_UPLOAD_TIMEOUT_MS);
+  if (res.setTimeout) res.setTimeout(VIDEO_UPLOAD_TIMEOUT_MS);
 
   const tempFilePath = req.file?.path;
 
@@ -41,7 +55,7 @@ exports.uploadAthleteVideo = async (req, res) => {
       });
     }
 
-    // 1. Strict Athlete Match BEFORE uploading to YouTube
+    // 1. Strict Athlete Match BEFORE uploading to storage
     let targetAth = null;
     let matchedIndex = -1;
 
@@ -84,10 +98,11 @@ exports.uploadAthleteVideo = async (req, res) => {
       });
     }
 
-    let finalVideoUrl = '';
-    let finalYoutubeId = '';
+    let finalVideoUrl = null;
+    let finalVideoProvider = null;
+    let finalYoutubeId = null;
 
-    // 2. If physical file was uploaded via Multer, upload to YouTube (Unlisted)
+    // 2. If physical file was uploaded via Multer, run 3-Tier Failover Waterfall
     if (tempFilePath) {
       const cleanAthleteName = (targetAth.name || athleteName || 'Athlete').trim();
       const cleanCategory = (categoryName || targetAth.categoryName || targetAth.subCategory || 'Open Routine').trim();
@@ -96,15 +111,18 @@ exports.uploadAthleteVideo = async (req, res) => {
       const youtubeTitle = `${cleanAthleteName} - ${cleanCategory}`.slice(0, 100);
       const youtubeDescription = `${eventTitle}Team Kabirians Tournament Footage${teamLabel}`;
 
-      // Upload to YouTube via Data API v3 (Unlisted)
-      const ytResult = await uploadVideoToYouTube({
+      const uploadResult = await uploadVideoWithFailover({
         filePath: tempFilePath,
+        originalName: req.file?.originalname,
+        mimeType: req.file?.mimetype,
         title: youtubeTitle,
         description: youtubeDescription,
+        regId: String(reg._id),
       });
 
-      finalYoutubeId = ytResult.videoId;
-      finalVideoUrl = ytResult.videoUrl;
+      finalVideoUrl = uploadResult.videoUrl;
+      finalVideoProvider = uploadResult.videoProvider;
+      finalYoutubeId = uploadResult.youtubeId || null;
     } else {
       // 3. If a video URL or YouTube link was provided
       const inputUrl = (linkUrl || videoLink || '').trim();
@@ -119,17 +137,20 @@ exports.uploadAthleteVideo = async (req, res) => {
       if (extractedId) {
         finalYoutubeId = extractedId;
         finalVideoUrl = `https://www.youtube.com/watch?v=${extractedId}`;
+        finalVideoProvider = 'youtube';
       } else {
         finalVideoUrl = normalizeVideoUrl(inputUrl);
-        finalYoutubeId = '';
+        finalYoutubeId = null;
+        finalVideoProvider = detectVideoProvider(finalVideoUrl, null);
       }
     }
 
     // 4. MongoDB Persistence on matched athlete
     targetAth.videoUrl = finalVideoUrl;
-    targetAth.submissionVideoUrl = finalVideoUrl;
-    targetAth.youtubeUrl = finalVideoUrl;
+    targetAth.videoProvider = finalVideoProvider;
     targetAth.youtubeId = finalYoutubeId;
+    targetAth.submissionVideoUrl = finalVideoUrl;
+    targetAth.youtubeUrl = finalYoutubeId ? finalVideoUrl : '';
     targetAth.videoStatus = 'submitted';
     targetAth.submissionDate = new Date();
 
@@ -145,8 +166,9 @@ exports.uploadAthleteVideo = async (req, res) => {
         athleteIndex: matchedIndex,
         athleteName: targetAth.name,
         videoUrl: finalVideoUrl,
+        videoProvider: finalVideoProvider,
         youtubeId: finalYoutubeId,
-        privacyStatus: finalYoutubeId ? 'unlisted' : 'external',
+        privacyStatus: finalVideoProvider === 'youtube' ? 'unlisted' : 'external',
         videoStatus: 'submitted',
       },
     });
@@ -170,11 +192,11 @@ exports.uploadAthleteVideo = async (req, res) => {
 };
 
 /**
- * Standalone direct video upload to YouTube unlisted mode
+ * Standalone direct video upload with 3-tier failover (Cloudflare R2 -> YouTube Unlisted -> Cloudinary)
  */
 exports.directYouTubeUpload = async (req, res) => {
-  if (req.setTimeout) req.setTimeout(600000);
-  if (res.setTimeout) res.setTimeout(600000);
+  if (req.setTimeout) req.setTimeout(VIDEO_UPLOAD_TIMEOUT_MS);
+  if (res.setTimeout) res.setTimeout(VIDEO_UPLOAD_TIMEOUT_MS);
 
   const tempFilePath = req.file?.path;
   try {
@@ -183,19 +205,25 @@ exports.directYouTubeUpload = async (req, res) => {
     }
 
     const { title, description } = req.body;
-    const result = await uploadVideoToYouTube({
+    const result = await uploadVideoWithFailover({
       filePath: tempFilePath,
+      originalName: req.file?.originalname,
+      mimeType: req.file?.mimetype,
       title: title || 'Team Kabirians Tournament Footage',
       description: description || 'Team Kabirians Tournament Footage',
+      regId: 'direct',
     });
 
     return res.status(200).json({
       success: true,
-      message: 'Video successfully uploaded to YouTube as Unlisted!',
-      data: result,
+      message: `Video successfully uploaded via ${result.videoProvider}!`,
+      data: {
+        ...result,
+        videoId: result.youtubeId,
+      },
     });
   } catch (err) {
-    console.error('Direct YouTube upload error:', err);
+    console.error('Direct video upload error:', err);
     return res.status(500).json({
       success: false,
       message: 'Server error. Please try again.',
