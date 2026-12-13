@@ -105,7 +105,22 @@ exports.uploadAthleteVideo = async (req, res) => {
     // 2. If physical file was uploaded via Multer, run 3-Tier Failover Waterfall
     if (tempFilePath) {
       const cleanAthleteName = (targetAth.name || athleteName || 'Athlete').trim();
-      const cleanCategory = (categoryName || targetAth.categoryName || targetAth.subCategory || 'Open Routine').trim();
+      const firstSelectedCat = Array.isArray(targetAth.selectedCategories) && targetAth.selectedCategories[0]
+        ? targetAth.selectedCategories[0]
+        : Array.isArray(targetAth.categories) && targetAth.categories[0]
+        ? targetAth.categories[0]
+        : null;
+      const resolvedCategoryName = (
+        targetAth.categoryName ||
+        (typeof firstSelectedCat === 'object' && firstSelectedCat !== null
+          ? firstSelectedCat.categoryName || firstSelectedCat.name
+          : '') ||
+        categoryName ||
+        targetAth.subCategory ||
+        ''
+      ).trim();
+      const cleanEventName = (event?.title || req.body.eventName || reg.eventTitle || '').trim();
+      const cleanCategory = resolvedCategoryName || 'Open Routine';
       const eventTitle = event?.title ? `${event.title} - ` : '';
       const teamLabel = reg.teamName ? ` | Team: ${reg.teamName}` : '';
       const youtubeTitle = `${cleanAthleteName} - ${cleanCategory}`.slice(0, 100);
@@ -118,6 +133,9 @@ exports.uploadAthleteVideo = async (req, res) => {
         title: youtubeTitle,
         description: youtubeDescription,
         regId: String(reg._id),
+        eventName: cleanEventName,
+        categoryName: resolvedCategoryName,
+        athleteName: cleanAthleteName,
       });
 
       finalVideoUrl = uploadResult.videoUrl;
@@ -204,7 +222,7 @@ exports.directYouTubeUpload = async (req, res) => {
       return res.status(400).json({ success: false, message: 'No video file uploaded.' });
     }
 
-    const { title, description } = req.body;
+    const { title, description, eventName, categoryName, athleteName } = req.body;
     const result = await uploadVideoWithFailover({
       filePath: tempFilePath,
       originalName: req.file?.originalname,
@@ -212,6 +230,9 @@ exports.directYouTubeUpload = async (req, res) => {
       title: title || 'Team Kabirians Tournament Footage',
       description: description || 'Team Kabirians Tournament Footage',
       regId: 'direct',
+      eventName: eventName || '',
+      categoryName: categoryName || '',
+      athleteName: athleteName || title || '',
     });
 
     return res.status(200).json({

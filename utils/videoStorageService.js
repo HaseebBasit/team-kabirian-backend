@@ -7,9 +7,30 @@ const { uploadVideoToYouTube, extractYouTubeId } = require('./youtubeService');
 const DEFAULT_R2_TIMEOUT_MS = 180000; // 3 minutes so fallbacks still fit inside the 5-minute route window
 
 /**
+ * Converts a label into a clean, URL-safe lowercase folder/file slug.
+ */
+function slugifySegment(value, fallback) {
+  if (!value || typeof value !== 'string') return fallback;
+  const slug = value
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 80);
+  return slug || fallback;
+}
+
+/**
  * Tier 1: Upload video stream directly to Cloudflare R2 via @aws-sdk/client-s3.
  */
-async function uploadVideoToR2({ filePath, originalName, mimeType, regId }) {
+async function uploadVideoToR2({
+  filePath,
+  originalName,
+  mimeType,
+  eventName,
+  categoryName,
+  athleteName,
+}) {
   const endpoint = (process.env.R2_ENDPOINT || '').trim();
   const accessKeyId = (process.env.R2_ACCESS_KEY_ID || '').trim();
   const secretAccessKey = (process.env.R2_SECRET_ACCESS_KEY || '').trim();
@@ -31,12 +52,14 @@ async function uploadVideoToR2({ filePath, originalName, mimeType, regId }) {
     },
   });
 
-  const ext = path.extname(originalName || filePath) || '.mp4';
-  const baseName = path
-    .basename(originalName || 'athlete-video', ext)
-    .replace(/[^a-zA-Z0-9_-]/g, '_')
-    .slice(0, 60) || 'athlete-video';
-  const key = `athlete-videos/${regId ? String(regId) : 'general'}/${Date.now()}-${baseName}${ext}`;
+  const fileExtension = path.extname(originalName || filePath) || '.mp4';
+  const eventSlug = slugifySegment(eventName, 'general-event');
+  const categorySlug = slugifySegment(categoryName, 'uncategorized');
+  const athleteSlug = slugifySegment(
+    athleteName || path.basename(originalName || 'athlete', fileExtension),
+    'athlete'
+  );
+  const fileKey = `${eventSlug}/${categorySlug}/${athleteSlug}-${Date.now()}${fileExtension}`;
 
   const stat = fs.statSync(filePath);
   const fileStream = fs.createReadStream(filePath);
@@ -49,7 +72,7 @@ async function uploadVideoToR2({ filePath, originalName, mimeType, regId }) {
     await s3Client.send(
       new PutObjectCommand({
         Bucket: bucketName,
-        Key: key,
+        Key: fileKey,
         Body: fileStream,
         ContentLength: stat.size,
         ContentType: mimeType || 'video/mp4',
@@ -71,7 +94,7 @@ async function uploadVideoToR2({ filePath, originalName, mimeType, regId }) {
 
   const cleanBase = publicUrl.replace(/\/+$/, '');
   return {
-    videoUrl: `${cleanBase}/${key}`,
+    videoUrl: `${cleanBase}/${fileKey}`,
     videoProvider: 'cloudflare_r2',
     youtubeId: null,
   };
@@ -124,12 +147,29 @@ async function uploadVideoToCloudinary({ filePath, regId }) {
  *   2. YouTube Data API v3 Unlisted (Backup 1)
  *   3. Cloudinary (Backup 2 / Final Fallback)
  */
-async function uploadVideoWithFailover({ filePath, originalName, mimeType, title, description, regId }) {
+async function uploadVideoWithFailover({
+  filePath,
+  originalName,
+  mimeType,
+  title,
+  description,
+  regId,
+  eventName,
+  categoryName,
+  athleteName,
+}) {
   const errors = [];
 
   // Tier 1: Cloudflare R2
   try {
-    return await uploadVideoToR2({ filePath, originalName, mimeType, regId });
+    return await uploadVideoToR2({
+      filePath,
+      originalName,
+      mimeType,
+      eventName,
+      categoryName,
+      athleteName,
+    });
   } catch (r2Err) {
     errors.push(`R2: ${r2Err?.message || String(r2Err)}`);
     console.warn('[VideoUpload] Tier 1 (Cloudflare R2) failed, failing over to YouTube:', r2Err?.message || r2Err);
@@ -180,4 +220,5 @@ module.exports = {
   uploadVideoToCloudinary,
   uploadVideoWithFailover,
   detectVideoProvider,
+  slugifySegment,
 };
