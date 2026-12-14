@@ -666,7 +666,19 @@ exports.updateRegistrationAthlete = async (req, res) => {
         .filter(Boolean)
         .map((n) => String(n).trim().toLowerCase())
     );
+    const existingAthleteCatIds = new Set(
+      [
+        ...(Array.isArray(ath.selectedCategories) ? ath.selectedCategories : []),
+        ...(Array.isArray(ath.categories) ? ath.categories : []),
+      ]
+        .map((c) =>
+          typeof c === 'object' && c !== null ? String(c.categoryId || c._id || c.id || '') : String(c || '')
+        )
+        .filter(Boolean)
+        .map((id) => id.trim().toLowerCase())
+    );
     if (ath.categoryName) existingAthleteCatNames.add(String(ath.categoryName).trim().toLowerCase());
+    if (ath.categoryId) existingAthleteCatIds.add(String(ath.categoryId).trim().toLowerCase());
 
     const incomingRawList =
       Array.isArray(selectedCategories) && selectedCategories.length > 0
@@ -691,7 +703,9 @@ exports.updateRegistrationAthlete = async (req, res) => {
         const matchedEvCat = findEventCategory(rawId, rawName);
 
         if (eventCategories.length > 0 && !matchedEvCat) {
-          const isLegacyExisting = rawName && existingAthleteCatNames.has(rawName.toLowerCase());
+          const isLegacyExisting =
+            (rawName && existingAthleteCatNames.has(rawName.toLowerCase())) ||
+            (rawId && existingAthleteCatIds.has(String(rawId).trim().toLowerCase()));
           if (!isLegacyExisting) {
             return res.status(400).json({
               success: false,

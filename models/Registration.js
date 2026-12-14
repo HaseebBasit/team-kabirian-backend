@@ -41,6 +41,7 @@ const registrationSchema = new mongoose.Schema(
         cnic: { type: String },
         cnicOrBForm: { type: String },
         subCategory: { type: String, default: 'white' },
+        selectedSubcategory: { type: String },
         division: { type: String, default: 'white' },
         subDivision: { type: String, default: 'white' },
         belt: { type: String, default: 'white' },
