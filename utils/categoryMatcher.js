@@ -97,9 +97,295 @@ function getMatchedSubcategoryKey(ath, matchedCatItem) {
   return cleanStr(rawSub);
 }
 
+/**
+ * Matches an athlete inside reg.athletes by athleteId, athleteIndex, or athleteName.
+ */
+function findTargetAthlete(athletes, { athleteId, athleteIndex, athleteName } = {}) {
+  if (!Array.isArray(athletes) || athletes.length === 0) {
+    return { athlete: null, athleteIndex: -1 };
+  }
+
+  // Priority 1: Match by Athlete _id
+  if (athleteId) {
+    const idx = athletes.findIndex((a) => a._id && String(a._id) === String(athleteId));
+    if (idx !== -1) {
+      return { athlete: athletes[idx], athleteIndex: idx };
+    }
+  }
+
+  // Priority 2: Match by Array Index
+  if (athleteIndex !== undefined && athleteIndex !== null && athleteIndex !== '') {
+    const numIdx = Number(athleteIndex);
+    if (!isNaN(numIdx) && numIdx >= 0 && athletes[numIdx]) {
+      return { athlete: athletes[numIdx], athleteIndex: numIdx };
+    }
+  }
+
+  // Priority 3: Match by Athlete Name
+  if (athleteName) {
+    const cleanTargetName = String(athleteName).trim().toLowerCase();
+    const idx = athletes.findIndex(
+      (a) => a.name && a.name.trim().toLowerCase() === cleanTargetName
+    );
+    if (idx !== -1) {
+      return { athlete: athletes[idx], athleteIndex: idx };
+    }
+  }
+
+  return { athlete: null, athleteIndex: -1 };
+}
+
+function getCategoryEntryMeta(item, ath, categoryNameMap = {}) {
+  if (typeof item === 'object' && item !== null) {
+    const id = extractIdStr(item);
+    const rawName = item.categoryName || item.name || item.title || '';
+    const name =
+      rawName && !isHexObjectId(rawName)
+        ? String(rawName).trim()
+        : (id && categoryNameMap[id]) || String(rawName || '').trim();
+    const sub = String(
+      item.subCategory ||
+        item.selectedSubcategory ||
+        item.division ||
+        item.subDivision ||
+        ath?.subCategory ||
+        ath?.division ||
+        ''
+    ).trim();
+    return { id, name, sub };
+  }
+  const rawStr = String(item || '').trim();
+  const isId = isHexObjectId(rawStr);
+  return {
+    id: isId ? rawStr : '',
+    name: isId ? (categoryNameMap[rawStr] || '') : rawStr,
+    sub: String(ath?.subCategory || ath?.division || '').trim(),
+  };
+}
+
+/**
+ * Resolves the specific category slot inside an athlete's categories/selectedCategories array.
+ */
+function findTargetAthleteCategory(
+  ath,
+  { categoryId, categoryIndex, categoryName, subCategory, division, categoryNameMap = {} } = {}
+) {
+  if (!ath) return null;
+
+  const hasSelected = Array.isArray(ath.selectedCategories) && ath.selectedCategories.length > 0;
+  const hasCats = Array.isArray(ath.categories) && ath.categories.length > 0;
+  const primaryList = hasSelected ? ath.selectedCategories : hasCats ? ath.categories : [];
+
+  if (primaryList.length === 0) {
+    return {
+      isLegacySingle: true,
+      catIndex: 0,
+      totalCategories: 1,
+      catEntry: null,
+      categoryId: String(categoryId || ath.categoryId || '').trim(),
+      categoryName: String(categoryName || ath.categoryName || ath.subCategory || '').trim(),
+      subCategory: String(subCategory || division || ath.subCategory || ath.division || ath.belt || '').trim(),
+    };
+  }
+
+  const targetId = String(categoryId || '').trim().toLowerCase();
+  const targetName = cleanStr(categoryName);
+  const targetSub = cleanStr(subCategory || division);
+  const hasExplicitIndex = categoryIndex !== undefined && categoryIndex !== null && categoryIndex !== '';
+
+  const doesMetaMatch = (meta) => {
+    if (targetId && meta.id && meta.id.toLowerCase() === targetId) return true;
+    if (targetName && meta.name && cleanStr(meta.name) === targetName) return true;
+    return false;
+  };
+
+  let matchedIdx = -1;
+
+  // 1. Explicit categoryIndex (validated against categoryId/categoryName if also supplied)
+  if (hasExplicitIndex) {
+    const idxNum = Number(categoryIndex);
+    if (!isNaN(idxNum) && idxNum >= 0 && idxNum < primaryList.length) {
+      const meta = getCategoryEntryMeta(primaryList[idxNum], ath, categoryNameMap);
+      if ((!targetId && !targetName) || doesMetaMatch(meta)) {
+        matchedIdx = idxNum;
+      }
+    }
+  }
+
+  // 2. Match by categoryId
+  if (matchedIdx === -1 && targetId) {
+    const matches = [];
+    primaryList.forEach((item, idx) => {
+      const meta = getCategoryEntryMeta(item, ath, categoryNameMap);
+      if (meta.id && meta.id.toLowerCase() === targetId) {
+        matches.push({ idx, meta });
+      }
+    });
+    if (matches.length === 1) {
+      matchedIdx = matches[0].idx;
+    } else if (matches.length > 1) {
+      const subMatched = targetSub
+        ? matches.find((m) => cleanStr(m.meta.sub) === targetSub)
+        : null;
+      matchedIdx = (subMatched || matches[0]).idx;
+    }
+  }
+
+  // 3. Match by normalized categoryName
+  if (matchedIdx === -1 && targetName) {
+    const matches = [];
+    primaryList.forEach((item, idx) => {
+      const meta = getCategoryEntryMeta(item, ath, categoryNameMap);
+      if (meta.name && cleanStr(meta.name) === targetName) {
+        matches.push({ idx, meta });
+      }
+    });
+    if (matches.length === 1) {
+      matchedIdx = matches[0].idx;
+    } else if (matches.length > 1) {
+      const subMatched = targetSub
+        ? matches.find((m) => cleanStr(m.meta.sub) === targetSub)
+        : null;
+      matchedIdx = (subMatched || matches[0]).idx;
+    }
+  }
+
+  // 4. Backward compatibility fallback when caller didn't specify a category or athlete only has 1 category
+  if (matchedIdx === -1) {
+    if (!hasExplicitIndex && !targetId && !targetName) {
+      matchedIdx = 0;
+    } else if (primaryList.length === 1 && !targetId && !targetName) {
+      matchedIdx = 0;
+    } else {
+      return null;
+    }
+  }
+
+  const matchedItem = primaryList[matchedIdx];
+  const meta = getCategoryEntryMeta(matchedItem, ath, categoryNameMap);
+
+  return {
+    isLegacySingle: false,
+    catIndex: matchedIdx,
+    totalCategories: primaryList.length,
+    catEntry: matchedItem,
+    categoryId: meta.id || String(categoryId || '').trim(),
+    categoryName: meta.name || String(categoryName || ath.categoryName || '').trim(),
+    subCategory: meta.sub || String(subCategory || division || ath.subCategory || '').trim(),
+  };
+}
+
+/**
+ * Applies video metadata to the specific matched category slot on an athlete,
+ * keeping root-level athlete video fields synced ONLY for index 0 or single-category records.
+ */
+function applyVideoToAthleteCategory(
+  ath,
+  catTarget,
+  { videoUrl, videoProvider, youtubeId, submittedAt = new Date() }
+) {
+  const now = submittedAt instanceof Date ? submittedAt : new Date(submittedAt);
+  const videoFields = {
+    videoUrl,
+    videoProvider: videoProvider || null,
+    youtubeId: youtubeId || null,
+    videoStatus: 'submitted',
+    submittedAt: now,
+  };
+
+  const buildUpdatedEntry = (existingEntry) => {
+    if (typeof existingEntry === 'object' && existingEntry !== null) {
+      const plain =
+        typeof existingEntry.toObject === 'function' ? existingEntry.toObject() : { ...existingEntry };
+      return {
+        ...plain,
+        categoryId: plain.categoryId || plain._id || plain.id || catTarget.categoryId || undefined,
+        categoryName: plain.categoryName || plain.name || catTarget.categoryName || '',
+        name: plain.name || plain.categoryName || catTarget.categoryName || '',
+        subCategory: plain.subCategory || plain.division || catTarget.subCategory || 'Standard Open',
+        ...videoFields,
+      };
+    }
+    return {
+      categoryId: String(existingEntry || catTarget.categoryId || ''),
+      _id: String(existingEntry || catTarget.categoryId || ''),
+      categoryName: catTarget.categoryName || '',
+      name: catTarget.categoryName || '',
+      subCategory: catTarget.subCategory || ath.subCategory || 'Standard Open',
+      division: catTarget.subCategory || ath.division || 'Standard Open',
+      ...videoFields,
+    };
+  };
+
+  if (!catTarget.isLegacySingle && catTarget.catIndex >= 0) {
+    const idx = catTarget.catIndex;
+
+    if (Array.isArray(ath.categories) && ath.categories.length > idx) {
+      ath.categories[idx] = buildUpdatedEntry(ath.categories[idx]);
+    } else if (Array.isArray(ath.selectedCategories) && ath.selectedCategories.length > idx) {
+      ath.categories = ath.selectedCategories.map((entry, i) =>
+        i === idx ? buildUpdatedEntry(entry) : entry
+      );
+    }
+
+    if (Array.isArray(ath.selectedCategories) && ath.selectedCategories.length > idx) {
+      ath.selectedCategories[idx] = buildUpdatedEntry(ath.selectedCategories[idx]);
+    } else if (Array.isArray(ath.categories) && ath.categories.length > idx) {
+      ath.selectedCategories = ath.categories.map((entry, i) =>
+        i === idx ? buildUpdatedEntry(entry) : entry
+      );
+    }
+  }
+
+  // Maintain categoryVideos array cleanly
+  if (!Array.isArray(ath.categoryVideos)) {
+    ath.categoryVideos = [];
+  }
+  const existingCvIdx = ath.categoryVideos.findIndex((cv) => {
+    if (cv.categoryIndex !== undefined && cv.categoryIndex === catTarget.catIndex) return true;
+    if (catTarget.categoryId && cv.categoryId && String(cv.categoryId) === String(catTarget.categoryId)) {
+      return !catTarget.subCategory || !cv.subCategory || cleanStr(cv.subCategory) === cleanStr(catTarget.subCategory);
+    }
+    if (catTarget.categoryName && cv.categoryName && cleanStr(cv.categoryName) === cleanStr(catTarget.categoryName)) {
+      return !catTarget.subCategory || !cv.subCategory || cleanStr(cv.subCategory) === cleanStr(catTarget.subCategory);
+    }
+    return false;
+  });
+
+  const cvRecord = {
+    categoryId: catTarget.categoryId || null,
+    categoryIndex: catTarget.catIndex,
+    categoryName: catTarget.categoryName || '',
+    subCategory: catTarget.subCategory || '',
+    ...videoFields,
+  };
+
+  if (existingCvIdx !== -1) {
+    ath.categoryVideos[existingCvIdx] = cvRecord;
+  } else {
+    ath.categoryVideos.push(cvRecord);
+  }
+
+  // Backward compatibility: sync root athlete fields ONLY for index 0 or single-category records
+  const isPrimaryOrSingle =
+    catTarget.isLegacySingle || catTarget.catIndex === 0 || catTarget.totalCategories <= 1;
+  if (isPrimaryOrSingle) {
+    ath.videoUrl = videoUrl;
+    ath.videoProvider = videoProvider || null;
+    ath.youtubeId = youtubeId || null;
+    ath.submissionVideoUrl = videoUrl;
+    ath.youtubeUrl = youtubeId ? videoUrl : '';
+    ath.videoStatus = 'submitted';
+    ath.submissionDate = now;
+  }
+}
+
 module.exports = {
   cleanStr,
   extractIdStr,
   findMatchedAthleteCategory,
   getMatchedSubcategoryKey,
+  findTargetAthlete,
+  findTargetAthleteCategory,
+  applyVideoToAthleteCategory,
 };

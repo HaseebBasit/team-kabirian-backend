@@ -728,6 +728,18 @@ exports.updateRegistrationAthlete = async (req, res) => {
         );
         if (isDuplicate) continue;
 
+        const existingCatsList = [
+          ...(Array.isArray(ath.selectedCategories) ? ath.selectedCategories : []),
+          ...(Array.isArray(ath.categories) ? ath.categories : []),
+        ].filter((c) => typeof c === 'object' && c !== null && c.videoUrl);
+        const existingCatVideo =
+          (typeof item === 'object' && item !== null && item.videoUrl ? item : null) ||
+          existingCatsList.find(
+            (ec) =>
+              (resolvedId && String(ec.categoryId || ec._id || ec.id || '') === String(resolvedId)) ||
+              (resolvedName && String(ec.categoryName || ec.name || '').trim().toLowerCase() === resolvedName.toLowerCase())
+          );
+
         normalizedCategories.push({
           categoryId: resolvedId || undefined,
           _id: resolvedId || undefined,
@@ -740,6 +752,15 @@ exports.updateRegistrationAthlete = async (req, res) => {
           fee: resolvedFee,
           lateFee: resolvedLateFee,
           currency: isUSD ? 'USD' : 'PKR',
+          ...(existingCatVideo
+            ? {
+                videoUrl: existingCatVideo.videoUrl,
+                videoProvider: existingCatVideo.videoProvider || null,
+                youtubeId: existingCatVideo.youtubeId || null,
+                videoStatus: existingCatVideo.videoStatus || 'submitted',
+                submittedAt: existingCatVideo.submittedAt || null,
+              }
+            : {}),
         });
       }
 

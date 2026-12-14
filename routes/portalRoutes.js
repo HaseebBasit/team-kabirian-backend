@@ -13,6 +13,12 @@ const videoController = require('../controllers/videoController');
 const videoUpload = require('../middlewares/videoUploadMiddleware');
 const { extractYouTubeId, normalizeVideoUrl } = require('../utils/youtubeService');
 const { detectVideoProvider } = require('../utils/videoStorageService');
+const {
+  cleanStr,
+  findTargetAthlete,
+  findTargetAthleteCategory,
+  applyVideoToAthleteCategory,
+} = require('../utils/categoryMatcher');
 
 // Middlewares
 const { protect, adminOnly, ownsRegistration } = require('../middlewares/authMiddleware');
@@ -121,15 +127,35 @@ const enrichRegistrationsWithCategories = async (registrations) => {
           }
         }
 
-        const normalizedCategories = rawCats.map((item) => {
+        const catVideos = Array.isArray(ath.categoryVideos) ? ath.categoryVideos : [];
+        const normalizedCategories = rawCats.map((item, idx) => {
+          const id =
+            typeof item === 'object' && item !== null
+              ? (item.categoryId || item._id || item.id || '').toString()
+              : String(item || '').trim();
+          const altCatEntry =
+            Array.isArray(ath.categories) && typeof ath.categories[idx] === 'object' && ath.categories[idx] !== null
+              ? ath.categories[idx]
+              : Array.isArray(ath.selectedCategories) &&
+                typeof ath.selectedCategories[idx] === 'object' &&
+                ath.selectedCategories[idx] !== null
+              ? ath.selectedCategories[idx]
+              : null;
+
           if (typeof item === 'object' && item !== null) {
-            const id = (item.categoryId || item._id || item.id || '').toString();
             const resolvedName = (item.name && !isHexId(item.name))
               ? item.name
               : (item.categoryName && !isHexId(item.categoryName))
               ? item.categoryName
               : (categoryMap[id] || id);
             const resolvedSub = item.subCategory || item.selectedSubcategory || item.division || item.subDivision || ath.subCategory || 'Standard Open';
+            const cvMatch = catVideos.find(
+              (cv) =>
+                (cv.categoryIndex !== undefined && cv.categoryIndex === idx) ||
+                (id && cv.categoryId && String(cv.categoryId) === id) ||
+                (resolvedName && cv.categoryName && cleanStr(cv.categoryName) === cleanStr(resolvedName))
+            );
+            const resolvedVideoUrl = item.videoUrl || altCatEntry?.videoUrl || cvMatch?.videoUrl || null;
             return {
               ...item,
               categoryId: id,
@@ -137,16 +163,39 @@ const enrichRegistrationsWithCategories = async (registrations) => {
               categoryName: resolvedName,
               subCategory: resolvedSub,
               division: resolvedSub,
+              ...(resolvedVideoUrl
+                ? {
+                    videoUrl: resolvedVideoUrl,
+                    videoProvider: item.videoProvider || altCatEntry?.videoProvider || cvMatch?.videoProvider || null,
+                    youtubeId: item.youtubeId || altCatEntry?.youtubeId || cvMatch?.youtubeId || null,
+                    videoStatus: item.videoStatus || altCatEntry?.videoStatus || cvMatch?.videoStatus || 'submitted',
+                    submittedAt: item.submittedAt || altCatEntry?.submittedAt || cvMatch?.submittedAt || null,
+                  }
+                : {}),
             };
           }
-          const idStr = String(item || '').trim();
-          const resolvedName = categoryMap[idStr] || idStr;
+          const resolvedName = categoryMap[id] || id;
+          const cvMatch = catVideos.find(
+            (cv) =>
+              (cv.categoryIndex !== undefined && cv.categoryIndex === idx) ||
+              (id && cv.categoryId && String(cv.categoryId) === id)
+          );
+          const resolvedVideoUrl = altCatEntry?.videoUrl || cvMatch?.videoUrl || null;
           return {
-            categoryId: idStr,
+            categoryId: id,
             name: resolvedName,
             categoryName: resolvedName,
             subCategory: ath.subCategory || ath.belt || 'Standard Open',
             division: ath.subCategory || ath.belt || 'Standard Open',
+            ...(resolvedVideoUrl
+              ? {
+                  videoUrl: resolvedVideoUrl,
+                  videoProvider: altCatEntry?.videoProvider || cvMatch?.videoProvider || null,
+                  youtubeId: altCatEntry?.youtubeId || cvMatch?.youtubeId || null,
+                  videoStatus: altCatEntry?.videoStatus || cvMatch?.videoStatus || 'submitted',
+                  submittedAt: altCatEntry?.submittedAt || cvMatch?.submittedAt || null,
+                }
+              : {}),
           };
         });
 
@@ -496,6 +545,15 @@ router.put('/registrations/:id', protect, ownsRegistration('id'), async (req, re
             fee: Number(c?.fee) || 0,
             lateFee: Number(c?.lateFee) || 0,
             currency: isInt ? 'USD' : 'PKR',
+            ...(typeof c === 'object' && c !== null && c.videoUrl
+              ? {
+                  videoUrl: c.videoUrl,
+                  videoProvider: c.videoProvider || null,
+                  youtubeId: c.youtubeId || null,
+                  videoStatus: c.videoStatus || 'submitted',
+                  submittedAt: c.submittedAt || null,
+                }
+              : {}),
           };
         });
 
@@ -853,8 +911,18 @@ router.post('/registrations', protect, async (req, res) => {
 // ==========================================
 const saveAthleteVideoHandler = async (req, res) => {
   try {
-    const { videoUrl, athleteId, athleteIndex, athleteName } = req.body;
-    const { regId } = req.params;
+    const {
+      videoUrl,
+      athleteId,
+      athleteIndex,
+      athleteName,
+      categoryId,
+      categoryIndex,
+      categoryName,
+      subCategory,
+      division,
+    } = req.body;
+    const regId = req.params.regId || req.body.regId || req.body.registrationId;
 
     if (!videoUrl) {
       return res.status(400).json({ success: false, message: 'A video link is required.' });
@@ -878,51 +946,63 @@ const saveAthleteVideoHandler = async (req, res) => {
       });
     }
 
+    const { athlete: targetAth, athleteIndex: matchedAthIndex } = findTargetAthlete(reg.athletes, {
+      athleteId,
+      athleteIndex,
+      athleteName,
+    });
+
+    if (!targetAth) {
+      return res.status(404).json({
+        success: false,
+        message: 'Could not find the specified athlete inside this registration batch.',
+      });
+    }
+
+    const categoryNameMap = {};
+    const rawCatList = Array.isArray(targetAth.selectedCategories) && targetAth.selectedCategories.length > 0
+      ? targetAth.selectedCategories
+      : Array.isArray(targetAth.categories)
+      ? targetAth.categories
+      : [];
+    const needsCatLookup = rawCatList.some(
+      (c) => typeof c === 'string' || (typeof c === 'object' && c !== null && !c.categoryName && !c.name)
+    );
+    if (needsCatLookup) {
+      const catDocs = await Category.find().select('_id name title').lean();
+      catDocs.forEach((c) => {
+        if (c._id) categoryNameMap[String(c._id)] = c.name || c.title || '';
+      });
+    }
+
+    const catTarget = findTargetAthleteCategory(targetAth, {
+      categoryId,
+      categoryIndex,
+      categoryName,
+      subCategory,
+      division,
+      categoryNameMap,
+    });
+
+    if (!catTarget) {
+      return res.status(404).json({
+        success: false,
+        message: 'Could not find the specified category for this athlete.',
+      });
+    }
+
     const extractedYtId = extractYouTubeId(videoUrl);
     const finalVideoUrl = extractedYtId ? `https://www.youtube.com/watch?v=${extractedYtId}` : normalizeVideoUrl(videoUrl);
     const finalYoutubeId = extractedYtId || null;
     const finalVideoProvider = detectVideoProvider(finalVideoUrl, finalYoutubeId);
+    const submittedAt = new Date();
 
-    let updated = false;
-
-    const applyVideoToAthlete = (ath) => {
-      ath.videoUrl = finalVideoUrl;
-      ath.videoProvider = finalVideoProvider;
-      ath.youtubeId = finalYoutubeId;
-      ath.submissionVideoUrl = finalVideoUrl;
-      ath.youtubeUrl = finalYoutubeId ? finalVideoUrl : '';
-      ath.videoStatus = 'submitted';
-      ath.submissionDate = new Date();
-    };
-
-    if (Array.isArray(reg.athletes) && reg.athletes.length > 0) {
-      // 1. Athlete ID se match karein
-      if (athleteId) {
-        reg.athletes.forEach((ath) => {
-          if (ath._id && String(ath._id) === String(athleteId)) {
-            applyVideoToAthlete(ath);
-            updated = true;
-          }
-        });
-      }
-
-      // 2. Index se match karein
-      if (!updated && athleteIndex !== undefined && reg.athletes[Number(athleteIndex)]) {
-        applyVideoToAthlete(reg.athletes[Number(athleteIndex)]);
-        updated = true;
-      }
-
-      // 3. Name se match karein
-      if (!updated && athleteName) {
-        const targetAth = reg.athletes.find(
-          (a) => a.name && a.name.trim().toLowerCase() === String(athleteName).trim().toLowerCase()
-        );
-        if (targetAth) {
-          applyVideoToAthlete(targetAth);
-          updated = true;
-        }
-      }
-    }
+    applyVideoToAthleteCategory(targetAth, catTarget, {
+      videoUrl: finalVideoUrl,
+      videoProvider: finalVideoProvider,
+      youtubeId: finalYoutubeId,
+      submittedAt,
+    });
 
     // Yahan se reg.videoSubmissionUrl = videoUrl HATA DI HAI taake cross-attach na ho
 
@@ -931,10 +1011,19 @@ const saveAthleteVideoHandler = async (req, res) => {
 
     return res.status(200).json({
       success: true,
-      message: 'Video saved for this athlete.',
+      message: 'Video saved for this athlete category.',
+      registrationId: reg._id,
+      athleteId: targetAth._id,
+      athleteIndex: matchedAthIndex,
+      categoryId: catTarget.categoryId || null,
+      categoryIndex: catTarget.catIndex,
+      categoryName: catTarget.categoryName || '',
+      subCategory: catTarget.subCategory || '',
       videoUrl: finalVideoUrl,
       videoProvider: finalVideoProvider,
       youtubeId: finalYoutubeId,
+      videoStatus: 'submitted',
+      submittedAt,
       data: reg,
     });
   } catch (err) {

@@ -1,8 +1,14 @@
 const fs = require('fs');
 const Event = require('../models/Event');
+const Category = require('../models/Category');
 const Registration = require('../models/Registration');
 const { extractYouTubeId, normalizeVideoUrl } = require('../utils/youtubeService');
 const { uploadVideoWithFailover, detectVideoProvider } = require('../utils/videoStorageService');
+const {
+  findTargetAthlete,
+  findTargetAthleteCategory,
+  applyVideoToAthleteCategory,
+} = require('../utils/categoryMatcher');
 
 const VIDEO_UPLOAD_TIMEOUT_MS = 300000; // 5 minutes
 
@@ -29,8 +35,19 @@ exports.uploadAthleteVideo = async (req, res) => {
   const tempFilePath = req.file?.path;
 
   try {
-    const regId = req.params.regId || req.body.regId;
-    const { athleteId, athleteIndex, athleteName, categoryName, videoUrl: linkUrl, videoLink } = req.body;
+    const regId = req.params.regId || req.body.regId || req.body.registrationId;
+    const {
+      athleteId,
+      athleteIndex,
+      athleteName,
+      categoryId,
+      categoryIndex,
+      categoryName,
+      subCategory,
+      division,
+      videoUrl: linkUrl,
+      videoLink,
+    } = req.body;
 
     if (!regId) {
       return res.status(400).json({ success: false, message: 'Registration ID (regId) is required.' });
@@ -55,41 +72,12 @@ exports.uploadAthleteVideo = async (req, res) => {
       });
     }
 
-    // 1. Strict Athlete Match BEFORE uploading to storage
-    let targetAth = null;
-    let matchedIndex = -1;
-
-    if (Array.isArray(reg.athletes) && reg.athletes.length > 0) {
-      // Priority 1: Match by Athlete _id
-      if (athleteId) {
-        const idx = reg.athletes.findIndex((a) => a._id && String(a._id) === String(athleteId));
-        if (idx !== -1) {
-          targetAth = reg.athletes[idx];
-          matchedIndex = idx;
-        }
-      }
-
-      // Priority 2: Match by Array Index
-      if (!targetAth && athleteIndex !== undefined && athleteIndex !== null && athleteIndex !== '') {
-        const numIdx = Number(athleteIndex);
-        if (!isNaN(numIdx) && reg.athletes[numIdx]) {
-          targetAth = reg.athletes[numIdx];
-          matchedIndex = numIdx;
-        }
-      }
-
-      // Priority 3: Match by Athlete Name
-      if (!targetAth && athleteName) {
-        const cleanName = String(athleteName).trim().toLowerCase();
-        const idx = reg.athletes.findIndex(
-          (a) => a.name && a.name.trim().toLowerCase() === cleanName
-        );
-        if (idx !== -1) {
-          targetAth = reg.athletes[idx];
-          matchedIndex = idx;
-        }
-      }
-    }
+    // 1. Strict Athlete & Category Match BEFORE uploading to storage
+    const { athlete: targetAth, athleteIndex: matchedIndex } = findTargetAthlete(reg.athletes, {
+      athleteId,
+      athleteIndex,
+      athleteName,
+    });
 
     if (!targetAth) {
       return res.status(404).json({
@@ -98,27 +86,52 @@ exports.uploadAthleteVideo = async (req, res) => {
       });
     }
 
+    const categoryNameMap = {};
+    const rawCatList = Array.isArray(targetAth.selectedCategories) && targetAth.selectedCategories.length > 0
+      ? targetAth.selectedCategories
+      : Array.isArray(targetAth.categories)
+      ? targetAth.categories
+      : [];
+    const needsCatLookup = rawCatList.some(
+      (c) => typeof c === 'string' || (typeof c === 'object' && c !== null && !c.categoryName && !c.name)
+    );
+    if (needsCatLookup) {
+      const catDocs = await Category.find().select('_id name title').lean();
+      catDocs.forEach((c) => {
+        if (c._id) categoryNameMap[String(c._id)] = c.name || c.title || '';
+      });
+    }
+
+    const catTarget = findTargetAthleteCategory(targetAth, {
+      categoryId,
+      categoryIndex,
+      categoryName,
+      subCategory,
+      division,
+      categoryNameMap,
+    });
+
+    if (!catTarget) {
+      return res.status(404).json({
+        success: false,
+        message: 'Could not find the specified category for this athlete.',
+      });
+    }
+
     let finalVideoUrl = null;
     let finalVideoProvider = null;
     let finalYoutubeId = null;
+    const resolvedCategoryName = (
+      catTarget.categoryName ||
+      categoryName ||
+      targetAth.categoryName ||
+      targetAth.subCategory ||
+      ''
+    ).trim();
 
     // 2. If physical file was uploaded via Multer, run 3-Tier Failover Waterfall
     if (tempFilePath) {
       const cleanAthleteName = (targetAth.name || athleteName || 'Athlete').trim();
-      const firstSelectedCat = Array.isArray(targetAth.selectedCategories) && targetAth.selectedCategories[0]
-        ? targetAth.selectedCategories[0]
-        : Array.isArray(targetAth.categories) && targetAth.categories[0]
-        ? targetAth.categories[0]
-        : null;
-      const resolvedCategoryName = (
-        targetAth.categoryName ||
-        (typeof firstSelectedCat === 'object' && firstSelectedCat !== null
-          ? firstSelectedCat.categoryName || firstSelectedCat.name
-          : '') ||
-        categoryName ||
-        targetAth.subCategory ||
-        ''
-      ).trim();
       const cleanEventName = (event?.title || req.body.eventName || reg.eventTitle || '').trim();
       const cleanCategory = resolvedCategoryName || 'Open Routine';
       const eventTitle = event?.title ? `${event.title} - ` : '';
@@ -163,31 +176,36 @@ exports.uploadAthleteVideo = async (req, res) => {
       }
     }
 
-    // 4. MongoDB Persistence on matched athlete
-    targetAth.videoUrl = finalVideoUrl;
-    targetAth.videoProvider = finalVideoProvider;
-    targetAth.youtubeId = finalYoutubeId;
-    targetAth.submissionVideoUrl = finalVideoUrl;
-    targetAth.youtubeUrl = finalYoutubeId ? finalVideoUrl : '';
-    targetAth.videoStatus = 'submitted';
-    targetAth.submissionDate = new Date();
+    // 4. MongoDB Persistence on matched athlete category (and root if index 0 / single-category)
+    const submittedAt = new Date();
+    applyVideoToAthleteCategory(targetAth, catTarget, {
+      videoUrl: finalVideoUrl,
+      videoProvider: finalVideoProvider,
+      youtubeId: finalYoutubeId,
+      submittedAt,
+    });
 
     reg.markModified('athletes');
     await reg.save();
 
     return res.status(200).json({
       success: true,
-      message: `Video successfully saved for ${targetAth.name}!`,
+      message: `Video successfully saved for ${targetAth.name}${resolvedCategoryName ? ` (${resolvedCategoryName})` : ''}!`,
       data: {
         registrationId: reg._id,
         athleteId: targetAth._id,
         athleteIndex: matchedIndex,
         athleteName: targetAth.name,
+        categoryId: catTarget.categoryId || null,
+        categoryIndex: catTarget.catIndex,
+        categoryName: resolvedCategoryName,
+        subCategory: catTarget.subCategory || '',
         videoUrl: finalVideoUrl,
         videoProvider: finalVideoProvider,
         youtubeId: finalYoutubeId,
         privacyStatus: finalVideoProvider === 'youtube' ? 'unlisted' : 'external',
         videoStatus: 'submitted',
+        submittedAt,
       },
     });
   } catch (err) {
@@ -222,7 +240,14 @@ exports.directYouTubeUpload = async (req, res) => {
       return res.status(400).json({ success: false, message: 'No video file uploaded.' });
     }
 
-    const { title, description, eventName, categoryName, athleteName } = req.body;
+    const { title, description, eventName, categoryId, categoryName, athleteName } = req.body;
+    let resolvedCategoryName = (categoryName || '').trim();
+    if (!resolvedCategoryName && categoryId) {
+      try {
+        const catDoc = await Category.findById(categoryId).select('name title').lean();
+        if (catDoc) resolvedCategoryName = (catDoc.name || catDoc.title || '').trim();
+      } catch (e) {}
+    }
     const result = await uploadVideoWithFailover({
       filePath: tempFilePath,
       originalName: req.file?.originalname,
@@ -231,7 +256,7 @@ exports.directYouTubeUpload = async (req, res) => {
       description: description || 'Team Kabirians Tournament Footage',
       regId: 'direct',
       eventName: eventName || '',
-      categoryName: categoryName || '',
+      categoryName: resolvedCategoryName,
       athleteName: athleteName || title || '',
     });
 

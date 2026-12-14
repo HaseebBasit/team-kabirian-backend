@@ -1,5 +1,24 @@
 const mongoose = require('mongoose');
 
+const categoryVideoEntrySchema = new mongoose.Schema(
+  {
+    categoryId: { type: mongoose.Schema.Types.Mixed, default: null },
+    categoryIndex: { type: Number, default: 0 },
+    categoryName: { type: String, default: '' },
+    subCategory: { type: String, default: '' },
+    videoUrl: { type: String, default: null },
+    videoProvider: {
+      type: String,
+      enum: ['cloudflare_r2', 'youtube', 'cloudinary', null],
+      default: null,
+    },
+    youtubeId: { type: String, default: null },
+    videoStatus: { type: String, default: 'pending' },
+    submittedAt: { type: Date, default: null },
+  },
+  { _id: false, strict: false }
+);
+
 const registrationSchema = new mongoose.Schema(
   {
     eventId: { type: mongoose.Schema.Types.Mixed, ref: 'Event', required: true },
@@ -27,13 +46,16 @@ const registrationSchema = new mongoose.Schema(
         belt: { type: String, default: 'white' },
         categoryId: { type: mongoose.Schema.Types.Mixed, default: null },
         categoryName: { type: String },
+        // Category entries (each object may also store per-category videoUrl, videoProvider, youtubeId, videoStatus, submittedAt)
         selectedCategories: [
           { type: mongoose.Schema.Types.Mixed },
         ],
         categories: [
           { type: mongoose.Schema.Types.Mixed },
         ],
-        // Persistent video links & storage provider
+        // Per-category video submissions (independent slot per category entry)
+        categoryVideos: [categoryVideoEntrySchema],
+        // Legacy root-level video links & storage provider (fallback for single-category records)
         videoUrl: { type: String, default: null },
         videoProvider: {
           type: String,
