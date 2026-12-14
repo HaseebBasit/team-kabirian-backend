@@ -72,16 +72,42 @@ const ALLOWED_VIDEO_EXTENSIONS = new Set(['.mp4', '.mov', '.avi', '.wmv', '.mkv'
 /**
  * Builds the R2 object key: `${eventSlug}/${categorySlug}/${athleteSlug}-${Date.now()}${ext}`.
  */
-function buildR2FileKey({ originalName, eventName, categoryName, athleteName }) {
-  const rawExt = path.extname(String(originalName || '')).toLowerCase();
-  const fileExtension = ALLOWED_VIDEO_EXTENSIONS.has(rawExt) ? rawExt : '.mp4';
+// Values the app writes as stand-ins when no real division exists (schema default
+// 'white', UI fallback 'Standard Open'); they must not become R2 folders.
+const PLACEHOLDER_SUBCATEGORIES = new Set(['white', 'standard open', 'standard', 'undefined', 'null']);
+
+/**
+ * Returns a real sub-category / division label, or '' for blanks and placeholders.
+ */
+function normalizeSubCategoryLabel(value) {
+  const label = typeof value === 'string' || typeof value === 'number' ? String(value).trim() : '';
+  return label && !PLACEHOLDER_SUBCATEGORIES.has(label.toLowerCase()) ? label : '';
+}
+
+/**
+ * Folder for a video: `${eventSlug}/${categorySlug}/${subCategorySlug}`, omitting the
+ * sub-category segment when there is none (never produces `//`).
+ */
+function buildR2FolderPath({ eventName, categoryName, subCategoryName }) {
   const eventSlug = slugifySegment(eventName, 'general-event');
   const categorySlug = slugifySegment(categoryName, 'uncategorized');
+  const subCategorySlug = slugifySegment(normalizeSubCategoryLabel(subCategoryName), '');
+  return [eventSlug, categorySlug, subCategorySlug].filter(Boolean).join('/');
+}
+
+/**
+ * Builds the R2 object key:
+ * `${eventSlug}/${categorySlug}/${subCategorySlug}/${athleteSlug}-${Date.now()}${ext}`.
+ */
+function buildR2FileKey({ originalName, eventName, categoryName, subCategoryName, athleteName }) {
+  const rawExt = path.extname(String(originalName || '')).toLowerCase();
+  const fileExtension = ALLOWED_VIDEO_EXTENSIONS.has(rawExt) ? rawExt : '.mp4';
   const athleteSlug = slugifySegment(
     athleteName || path.basename(String(originalName || 'athlete'), rawExt),
     'athlete'
   );
-  return `${eventSlug}/${categorySlug}/${athleteSlug}-${Date.now()}${fileExtension}`;
+  const folder = buildR2FolderPath({ eventName, categoryName, subCategoryName });
+  return `${folder}/${athleteSlug}-${Date.now()}${fileExtension}`;
 }
 
 function buildR2PublicUrl(fileKey, config = getR2Config()) {
@@ -132,6 +158,7 @@ async function uploadVideoToR2({
   mimeType,
   eventName,
   categoryName,
+  subCategoryName,
   athleteName,
 }) {
   const config = getR2Config();
@@ -141,6 +168,7 @@ async function uploadVideoToR2({
     originalName: originalName || filePath,
     eventName,
     categoryName,
+    subCategoryName,
     athleteName,
   });
 
@@ -238,6 +266,7 @@ async function uploadVideoWithFailover({
   regId,
   eventName,
   categoryName,
+  subCategoryName,
   athleteName,
 }) {
   const errors = [];
@@ -250,6 +279,7 @@ async function uploadVideoWithFailover({
       mimeType,
       eventName,
       categoryName,
+      subCategoryName,
       athleteName,
     });
   } catch (r2Err) {
@@ -300,6 +330,8 @@ function detectVideoProvider(url, ytId) {
 module.exports = {
   getR2Config,
   getR2Client,
+  normalizeSubCategoryLabel,
+  buildR2FolderPath,
   buildR2FileKey,
   buildR2PublicUrl,
   createR2PresignedUpload,

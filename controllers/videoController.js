@@ -19,6 +19,7 @@ const {
   findTargetAthlete,
   findTargetAthleteCategory,
   applyVideoToAthleteCategory,
+  resolveSlotSubCategory,
 } = require('../utils/categoryMatcher');
 
 const VIDEO_UPLOAD_TIMEOUT_MS = 600000; // 10 minutes (matches server.timeout)
@@ -129,8 +130,9 @@ async function resolveVideoSlot(regId, { athleteId, athleteIndex, athleteName, c
     targetAth.subCategory ||
     ''
   ).trim();
+  const resolvedSubCategoryName = resolveSlotSubCategory(catTarget.catEntry, targetAth, { subCategory, division });
 
-  return { reg, event, targetAth, matchedIndex, catTarget, resolvedCategoryName };
+  return { reg, event, targetAth, matchedIndex, catTarget, resolvedCategoryName, resolvedSubCategoryName };
 }
 
 const pickSlotFields = (src = {}) => ({
@@ -168,7 +170,7 @@ exports.presignVideoUpload = async (req, res) => {
 
     const slot = await resolveVideoSlot(regId, pickSlotFields(req.body));
     if (slot.error) return res.status(slot.error.status).json(slot.error.body);
-    const { reg, event, targetAth, matchedIndex, catTarget, resolvedCategoryName } = slot;
+    const { reg, event, targetAth, matchedIndex, catTarget, resolvedCategoryName, resolvedSubCategoryName } = slot;
 
     // Browsers report an empty type for some containers (e.g. .mkv on Windows); the PUT
     // must send exactly the Content-Type that was signed, so the server decides it.
@@ -177,6 +179,7 @@ exports.presignVideoUpload = async (req, res) => {
       originalName: fileName,
       eventName: (event?.title || reg.eventTitle || '').trim(),
       categoryName: resolvedCategoryName,
+      subCategoryName: resolvedSubCategoryName,
       athleteName: (targetAth.name || '').trim(),
     });
 
@@ -454,6 +457,7 @@ exports.uploadAthleteVideo = async (req, res) => {
         regId: String(reg._id),
         eventName: cleanEventName,
         categoryName: resolvedCategoryName,
+        subCategoryName: resolveSlotSubCategory(catTarget.catEntry, targetAth, { subCategory, division }),
         athleteName: cleanAthleteName,
       });
 
@@ -545,7 +549,7 @@ exports.directYouTubeUpload = async (req, res) => {
       return res.status(400).json({ success: false, message: 'No video file uploaded.' });
     }
 
-    const { title, description, eventName, categoryId, categoryName, athleteName } = req.body;
+    const { title, description, eventName, categoryId, categoryName, subCategory, division, athleteName } = req.body;
     let resolvedCategoryName = (categoryName || '').trim();
     if (!resolvedCategoryName && categoryId) {
       try {
@@ -562,6 +566,7 @@ exports.directYouTubeUpload = async (req, res) => {
       regId: 'direct',
       eventName: eventName || '',
       categoryName: resolvedCategoryName,
+      subCategoryName: subCategory || division || '',
       athleteName: athleteName || title || '',
     });
 

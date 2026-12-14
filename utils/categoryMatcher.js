@@ -380,8 +380,37 @@ function applyVideoToAthleteCategory(
   }
 }
 
+/**
+ * Sub-category / division used for the R2 folder of a video, by priority:
+ * 1. the matched category entry (subCategory, division, selectedSubcategory, subDivision),
+ * 2. athlete.selectedSubcategory,
+ * 3. the request payload (subCategory, division),
+ * 4. legacy single-category athletes only: athlete.subCategory / athlete.division.
+ * Placeholders ('white' schema default, 'Standard Open' UI fallback) count as blank.
+ */
+function resolveSlotSubCategory(catEntry, ath, payload = {}) {
+  const { normalizeSubCategoryLabel } = require('./videoStorageService');
+  const entry = typeof catEntry === 'object' && catEntry !== null ? catEntry : null;
+  const candidates = [
+    entry?.subCategory,
+    entry?.division,
+    entry?.selectedSubcategory,
+    entry?.subDivision,
+    ath?.selectedSubcategory,
+    payload.subCategory,
+    payload.division,
+    ...(entry ? [] : [ath?.subCategory, ath?.division]),
+  ];
+  for (const value of candidates) {
+    const label = normalizeSubCategoryLabel(value);
+    if (label) return label;
+  }
+  return '';
+}
+
 module.exports = {
   cleanStr,
+  resolveSlotSubCategory,
   extractIdStr,
   findMatchedAthleteCategory,
   getMatchedSubcategoryKey,
