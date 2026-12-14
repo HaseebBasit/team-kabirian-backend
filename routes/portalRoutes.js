@@ -1280,6 +1280,14 @@ router.post('/registrations/:regId/athlete-video', protect, ownsRegistration('re
 router.post('/portal/registrations/:regId/video-upload', protect, ownsRegistration('regId'), videoController.setVideoUploadTimeout, videoUpload.single('video'), videoController.uploadAthleteVideo);
 router.post('/portal/registrations/:regId/athlete-video', protect, ownsRegistration('regId'), videoController.setVideoUploadTimeout, videoUpload.single('video'), videoController.uploadAthleteVideo);
 
+// Direct-to-Cloudflare R2 upload (fast path): presign -> browser PUT -> confirm.
+// The multipart routes above remain the automatic fallback.
+const ownsBodyRegistration = ownsRegistration('registrationId', { from: 'body' });
+router.post('/videos/presign', protect, ownsBodyRegistration, videoController.presignVideoUpload);
+router.post('/videos/confirm-upload', protect, ownsBodyRegistration, videoController.confirmVideoUpload);
+router.post('/portal/videos/presign', protect, ownsBodyRegistration, videoController.presignVideoUpload);
+router.post('/portal/videos/confirm-upload', protect, ownsBodyRegistration, videoController.confirmVideoUpload);
+
 router.get('/notifications', protect, portalController.getPortalNotifications);
 router.patch('/notifications/read-all', protect, portalController.markPortalNotificationsRead);
 

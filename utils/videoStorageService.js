@@ -1,6 +1,7 @@
 const fs = require('fs');
 const path = require('path');
-const { S3Client, PutObjectCommand } = require('@aws-sdk/client-s3');
+const { S3Client, PutObjectCommand, HeadObjectCommand, DeleteObjectCommand } = require('@aws-sdk/client-s3');
+const { getSignedUrl } = require('@aws-sdk/s3-request-presigner');
 const cloudinary = require('../config/cloudinary');
 const { uploadVideoToYouTube, extractYouTubeId } = require('./youtubeService');
 
@@ -21,6 +22,108 @@ function slugifySegment(value, fallback) {
 }
 
 /**
+ * Reads and validates the Cloudflare R2 settings from the environment.
+ */
+function getR2Config() {
+  const config = {
+    endpoint: (process.env.R2_ENDPOINT || '').trim(),
+    accessKeyId: (process.env.R2_ACCESS_KEY_ID || '').trim(),
+    secretAccessKey: (process.env.R2_SECRET_ACCESS_KEY || '').trim(),
+    bucketName: (process.env.R2_BUCKET_NAME || '').trim(),
+    publicUrl: (process.env.R2_PUBLIC_URL || '').trim().replace(/\/+$/, ''),
+  };
+  if (!config.endpoint || !config.accessKeyId || !config.secretAccessKey || !config.bucketName || !config.publicUrl) {
+    throw new Error(
+      'Cloudflare R2 credentials missing in environment variables (R2_ENDPOINT, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY, R2_BUCKET_NAME, R2_PUBLIC_URL).'
+    );
+  }
+  return config;
+}
+
+let cachedR2Client = null;
+let cachedR2ClientKey = '';
+
+/**
+ * Shared S3 client for Cloudflare R2. Checksums are only added when an operation
+ * requires them: the SDK's default CRC32 checksum parameters would otherwise be
+ * baked into presigned URLs and make plain browser PUT uploads fail.
+ */
+function getR2Client(config = getR2Config()) {
+  const key = `${config.endpoint}|${config.accessKeyId}|${config.secretAccessKey}`;
+  if (!cachedR2Client || cachedR2ClientKey !== key) {
+    cachedR2Client = new S3Client({
+      region: 'auto',
+      endpoint: config.endpoint,
+      forcePathStyle: true,
+      credentials: {
+        accessKeyId: config.accessKeyId,
+        secretAccessKey: config.secretAccessKey,
+      },
+      requestChecksumCalculation: 'WHEN_REQUIRED',
+      responseChecksumValidation: 'WHEN_REQUIRED',
+    });
+    cachedR2ClientKey = key;
+  }
+  return cachedR2Client;
+}
+
+const ALLOWED_VIDEO_EXTENSIONS = new Set(['.mp4', '.mov', '.avi', '.wmv', '.mkv', '.webm', '.m4v', '.3gp', '.flv']);
+
+/**
+ * Builds the R2 object key: `${eventSlug}/${categorySlug}/${athleteSlug}-${Date.now()}${ext}`.
+ */
+function buildR2FileKey({ originalName, eventName, categoryName, athleteName }) {
+  const rawExt = path.extname(String(originalName || '')).toLowerCase();
+  const fileExtension = ALLOWED_VIDEO_EXTENSIONS.has(rawExt) ? rawExt : '.mp4';
+  const eventSlug = slugifySegment(eventName, 'general-event');
+  const categorySlug = slugifySegment(categoryName, 'uncategorized');
+  const athleteSlug = slugifySegment(
+    athleteName || path.basename(String(originalName || 'athlete'), rawExt),
+    'athlete'
+  );
+  return `${eventSlug}/${categorySlug}/${athleteSlug}-${Date.now()}${fileExtension}`;
+}
+
+function buildR2PublicUrl(fileKey, config = getR2Config()) {
+  return `${config.publicUrl}/${fileKey}`;
+}
+
+/**
+ * Creates a short-lived presigned PUT URL so the browser uploads the video straight
+ * to Cloudflare R2 instead of streaming it through this server.
+ */
+async function createR2PresignedUpload({ fileKey, contentType, expiresIn = 900 }) {
+  const config = getR2Config();
+  const command = new PutObjectCommand({
+    Bucket: config.bucketName,
+    Key: fileKey,
+    ContentType: contentType,
+  });
+  const uploadUrl = await getSignedUrl(getR2Client(config), command, { expiresIn });
+  return { uploadUrl, publicUrl: buildR2PublicUrl(fileKey, config), fileKey, expiresIn };
+}
+
+/**
+ * Returns { contentLength, contentType } of an R2 object, or null if it does not exist.
+ */
+async function headR2Object(fileKey) {
+  const config = getR2Config();
+  try {
+    const head = await getR2Client(config).send(new HeadObjectCommand({ Bucket: config.bucketName, Key: fileKey }));
+    return { contentLength: Number(head.ContentLength || 0), contentType: head.ContentType || '' };
+  } catch (err) {
+    const status = err?.$metadata?.httpStatusCode;
+    if (status === 404 || err?.name === 'NotFound' || err?.name === 'NoSuchKey') return null;
+    throw err;
+  }
+}
+
+async function deleteR2Object(fileKey) {
+  const config = getR2Config();
+  await getR2Client(config).send(new DeleteObjectCommand({ Bucket: config.bucketName, Key: fileKey }));
+}
+
+/**
  * Tier 1: Upload video stream directly to Cloudflare R2 via @aws-sdk/client-s3.
  */
 async function uploadVideoToR2({
@@ -31,35 +134,15 @@ async function uploadVideoToR2({
   categoryName,
   athleteName,
 }) {
-  const endpoint = (process.env.R2_ENDPOINT || '').trim();
-  const accessKeyId = (process.env.R2_ACCESS_KEY_ID || '').trim();
-  const secretAccessKey = (process.env.R2_SECRET_ACCESS_KEY || '').trim();
-  const bucketName = (process.env.R2_BUCKET_NAME || '').trim();
-  const publicUrl = (process.env.R2_PUBLIC_URL || '').trim();
-
-  if (!endpoint || !accessKeyId || !secretAccessKey || !bucketName || !publicUrl) {
-    throw new Error(
-      'Cloudflare R2 credentials missing in environment variables (R2_ENDPOINT, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY, R2_BUCKET_NAME, R2_PUBLIC_URL).'
-    );
-  }
-
-  const s3Client = new S3Client({
-    region: 'auto',
-    endpoint,
-    credentials: {
-      accessKeyId,
-      secretAccessKey,
-    },
+  const config = getR2Config();
+  const s3Client = getR2Client(config);
+  const bucketName = config.bucketName;
+  const fileKey = buildR2FileKey({
+    originalName: originalName || filePath,
+    eventName,
+    categoryName,
+    athleteName,
   });
-
-  const fileExtension = path.extname(originalName || filePath) || '.mp4';
-  const eventSlug = slugifySegment(eventName, 'general-event');
-  const categorySlug = slugifySegment(categoryName, 'uncategorized');
-  const athleteSlug = slugifySegment(
-    athleteName || path.basename(originalName || 'athlete', fileExtension),
-    'athlete'
-  );
-  const fileKey = `${eventSlug}/${categorySlug}/${athleteSlug}-${Date.now()}${fileExtension}`;
 
   const stat = fs.statSync(filePath);
   const fileStream = fs.createReadStream(filePath);
@@ -92,9 +175,8 @@ async function uploadVideoToR2({
     }
   }
 
-  const cleanBase = publicUrl.replace(/\/+$/, '');
   return {
-    videoUrl: `${cleanBase}/${fileKey}`,
+    videoUrl: buildR2PublicUrl(fileKey, config),
     videoProvider: 'cloudflare_r2',
     youtubeId: null,
   };
@@ -216,6 +298,13 @@ function detectVideoProvider(url, ytId) {
 }
 
 module.exports = {
+  getR2Config,
+  getR2Client,
+  buildR2FileKey,
+  buildR2PublicUrl,
+  createR2PresignedUpload,
+  headR2Object,
+  deleteR2Object,
   uploadVideoToR2,
   uploadVideoToCloudinary,
   uploadVideoWithFailover,

@@ -66,9 +66,11 @@ const adminOnly = authorize('admin');
 
 // 3. Registration ownership: the logged-in team head must own the registration
 // (admins may access any). Loads it once and stores it on req.registration.
-const ownsRegistration = (paramName = 'id') => async (req, res, next) => {
+// paramName is read from req.params, or from req.body when { from: 'body' } is given.
+const ownsRegistration = (paramName = 'id', { from = 'params' } = {}) => async (req, res, next) => {
   try {
-    const id = req.params[paramName];
+    const source = from === 'body' ? req.body || {} : req.params;
+    const id = source[paramName];
     if (!id || !/^[a-f\d]{24}$/i.test(String(id))) {
       return res.status(404).json({ success: false, message: 'Registration not found.' });
     }
