@@ -16,6 +16,11 @@
  * The old object is kept (and reported) if anything else still points to it: text that
  * embeds the URL, or a document in any other collection mentioning the key.
  *
+ * Runs automatically on backend startup (server.js -> runR2FolderMigration) when the R2
+ * keys are set. A Mongo lock (collection app_migrations) stops two dynos running it at once,
+ * and once a full live run finishes cleanly it is marked complete, so later boots skip it.
+ * The CLI ignores that marker (an explicit run always runs) but still takes the lock.
+ *
  * Needs MONGODB_URI (or MONGO_URI). Live mode also needs R2_ENDPOINT, R2_ACCESS_KEY_ID,
  * R2_SECRET_ACCESS_KEY, R2_BUCKET_NAME, R2_PUBLIC_URL. A dry run without R2 keys plans
  * from MongoDB alone; with them it also checks each object exists.
@@ -31,14 +36,18 @@ const Registration = require('../models/Registration');
 const { getR2Config, getR2Client, buildR2FolderPath } = require('../utils/videoStorageService');
 const { resolveSlotSubCategory } = require('../utils/categoryMatcher');
 
-const args = process.argv.slice(2);
-const DRY_RUN = args.includes('--dry-run');
-const LIMIT = Number((args.find((a) => a.startsWith('--limit=')) || '').split('=')[1]) || Infinity;
-const LEGACY_BASES = (args.find((a) => a.startsWith('--legacy-base=')) || '')
-  .replace('--legacy-base=', '')
-  .split(',')
-  .map((b) => b.trim().replace(/\/+$/, ''))
-  .filter(Boolean);
+const MIGRATION_ID = 'r2-nested-folders-v1';
+const LOCK_MS = 30 * 60 * 1000;
+
+function parseCliArgs(args) {
+  return {
+    dryRun: args.includes('--dry-run'),
+    limit: Number((args.find((a) => a.startsWith('--limit=')) || '').split('=')[1]) || Infinity,
+    legacyBases: (args.find((a) => a.startsWith('--legacy-base=')) || '')
+      .replace('--legacy-base=', '')
+      .split(','),
+  };
+}
 
 const HEX_ID = /^[a-f\d]{24}$/i;
 const R2_HOST = /(^|\.)r2\.dev$|\.r2\.cloudflarestorage\.com$/i;
@@ -99,12 +108,89 @@ async function headObject(client, bucket, key) {
   }
 }
 
-// ---------- main ----------
+// ---------- runner ----------
 
-async function main() {
-  const rawUri = process.env.MONGO_URI || process.env.MONGODB_URI;
-  if (!rawUri) throw new Error('MONGODB_URI / MONGO_URI is not set.');
+/**
+ * Moves existing R2 videos into nested folders. Reuses the open mongoose connection
+ * (server startup) or opens and closes its own (CLI). Returns a stats object.
+ */
+async function runR2FolderMigration({
+  dryRun = false,
+  limit = Infinity,
+  legacyBases = [],
+  ignoreCompleted = false,
+  log = console.log,
+  logError = console.error,
+} = {}) {
+  const DRY_RUN = dryRun;
+  const LIMIT = limit;
+  const LEGACY_BASES = legacyBases.map((b) => String(b).trim().replace(/\/+$/, '')).filter(Boolean);
+  const console = { log, error: logError }; // route all output through the given loggers
 
+  const ownsConnection = mongoose.connection.readyState !== 1;
+  try {
+    if (ownsConnection) {
+      const rawUri = process.env.MONGO_URI || process.env.MONGODB_URI;
+      if (!rawUri) throw new Error('MONGODB_URI / MONGO_URI is not set.');
+      await mongoose.connect(await resolveConnectUri(rawUri), { serverSelectionTimeoutMS: 15000 });
+    }
+    return await migrate({ DRY_RUN, LIMIT, LEGACY_BASES, ignoreCompleted, console });
+  } finally {
+    if (ownsConnection) await mongoose.disconnect();
+  }
+}
+
+async function migrate({ DRY_RUN, LIMIT, LEGACY_BASES, ignoreCompleted, console }) {
+  const db = mongoose.connection.db;
+  const state = db.collection('app_migrations');
+
+  // Live runs: skip when already completed, and hold a lock so two dynos never overlap.
+  let lockHolder = null;
+  if (!DRY_RUN) {
+    const existing = await state.findOne({ _id: MIGRATION_ID });
+    if (existing?.completedAt && !ignoreCompleted) {
+      console.log(`Already completed on ${existing.completedAt.toISOString()}; nothing to do.`);
+      return { skipped: 'completed' };
+    }
+    lockHolder = `${process.env.DYNO || 'local'}:${process.pid}:${Date.now()}`;
+    const now = new Date();
+    try {
+      await state.updateOne(
+        { _id: MIGRATION_ID, $or: [{ lockedUntil: { $exists: false } }, { lockedUntil: { $lt: now } }] },
+        { $set: { lockedUntil: new Date(now.getTime() + LOCK_MS), lockHolder } },
+        { upsert: true }
+      );
+    } catch (err) {
+      if (err?.code === 11000) {
+        console.log('Another process is running this migration right now; skipping.');
+        return { skipped: 'locked' };
+      }
+      throw err;
+    }
+  }
+
+  let stats = null;
+  try {
+    stats = await migrateLocked({ DRY_RUN, LIMIT, LEGACY_BASES, console, db });
+    return stats;
+  } finally {
+    if (lockHolder) {
+      const clean =
+        stats && stats.complete && !stats.failed && !stats.missing && !stats.conflicts && !stats.unmatchedBases;
+      await state
+        .updateOne(
+          { _id: MIGRATION_ID, lockHolder },
+          {
+            $unset: { lockedUntil: '', lockHolder: '' },
+            $set: { lastRunAt: new Date(), lastRun: stats || { aborted: true }, ...(clean ? { completedAt: new Date() } : {}) },
+          }
+        )
+        .catch((err) => console.error(`Could not release the migration lock: ${err?.message || err}`));
+    }
+  }
+}
+
+async function migrateLocked({ DRY_RUN, LIMIT, LEGACY_BASES, console, db }) {
   let r2 = null;
   try {
     const config = getR2Config();
@@ -146,9 +232,7 @@ async function main() {
   console.log(`Mode: ${DRY_RUN ? 'DRY RUN (no changes written)' : 'LIVE'}${LIMIT !== Infinity ? `, limit ${LIMIT}` : ''}`);
   console.log(`Public base: ${publicBase || '(R2_PUBLIC_URL not set)'}${LEGACY_BASES.length ? `; legacy: ${LEGACY_BASES.join(', ')}` : ''}`);
 
-  await mongoose.connect(await resolveConnectUri(rawUri), { serverSelectionTimeoutMS: 15000 });
-  const db = mongoose.connection.db;
-  console.log(`Connected to MongoDB "${db.databaseName}".\n`);
+  console.log(`Database: "${db.databaseName}"`);
 
   const regColl = Registration.collection;
   const [events, categories, regs] = await Promise.all([
@@ -261,6 +345,19 @@ async function main() {
   }
   const todo = plan.filter((o) => targets.get(o.newKey) === o.oldKey && !conflicts.some((c) => c.includes(o.newKey)));
 
+  if (!todo.length) {
+    console.log(
+      `R2 objects referenced: ${objects.size}; already in place: ${alreadyDone}; nothing to move` +
+        `${conflicts.length ? `; conflicts: ${conflicts.length}` : ''}.`
+    );
+    conflicts.forEach((c) => console.log(`  CONFLICT (skipped) ${c}`));
+    if (unknownBases.size) console.log(`  NOT MATCHED bases: ${[...unknownBases].join(', ')}`);
+    return {
+      moved: 0, planned: 0, keptOld: 0, failed: 0, missing: 0,
+      conflicts: conflicts.length, alreadyDone, unmatchedBases: unknownBases.size, complete: true,
+    };
+  }
+
   // ---- 3. Anything outside `registrations` that mentions an old key keeps that object alive ----
   const collections = (await db.listCollections({}, { nameOnly: true }).toArray())
     .map((c) => c.name)
@@ -367,12 +464,24 @@ async function main() {
     `\nDone. ${DRY_RUN ? `planned ${stats.planned}` : `moved ${stats.moved} (old kept for ${stats.keptOld})`}, ` +
       `missing ${stats.missing}, failed ${stats.failed}, conflicts ${conflicts.length}, already in place ${alreadyDone}.`
   );
-  if (stats.failed || stats.missing) process.exitCode = 1;
+  return {
+    ...stats,
+    conflicts: conflicts.length,
+    alreadyDone,
+    unmatchedBases: unknownBases.size,
+    complete: processed === todo.length,
+  };
 }
 
-main()
-  .catch((err) => {
-    console.error('Migration aborted:', err?.message || err);
-    process.exitCode = 1;
-  })
-  .finally(() => mongoose.disconnect());
+module.exports = { runR2FolderMigration, MIGRATION_ID };
+
+if (require.main === module) {
+  runR2FolderMigration({ ...parseCliArgs(process.argv.slice(2)), ignoreCompleted: true })
+    .then((stats) => {
+      if (stats.failed || stats.missing) process.exitCode = 1;
+    })
+    .catch((err) => {
+      console.error('Migration aborted:', err?.message || err);
+      process.exitCode = 1;
+    });
+}

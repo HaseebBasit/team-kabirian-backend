@@ -20,8 +20,40 @@ const leadRoutes = require('./routes/leadRoutes');
 const publicRoutes = require('./routes/publicRoutes');
 const { protect, adminOnly } = require('./middlewares/authMiddleware');
 
+// Background R2 maintenance after MongoDB connects. Never blocks or crashes the server:
+//  - bucket CORS for direct browser uploads (writes only if PUT is currently blocked)
+//  - one-time move of existing videos into event/category/sub-category folders
+//    (Mongo-locked across dynos; skipped instantly once it has completed cleanly)
+// Set R2_STARTUP_TASKS=off to disable both.
+const startR2StartupTasks = () => {
+  const r2Configured = ['R2_BUCKET_NAME', 'R2_ACCESS_KEY_ID', 'R2_SECRET_ACCESS_KEY'].every((k) =>
+    String(process.env[k] || '').trim()
+  );
+  if (!r2Configured || String(process.env.R2_STARTUP_TASKS || '').toLowerCase() === 'off') return;
+
+  const { ensureR2Cors } = require('./scripts/configure-r2-cors');
+  const { runR2FolderMigration } = require('./scripts/migrate-r2-folders');
+  const prefixed = (tag, fn) => (msg) => fn(`[${tag}] ${msg}`);
+
+  ensureR2Cors({ apply: 'if-needed', verbose: false, log: prefixed('R2 CORS', console.log) }).catch((err) =>
+    console.warn(
+      `[R2 CORS] Could not check/apply bucket CORS (${err?.name || 'Error'}: ${err?.message || err}).` +
+        (err?.name === 'AccessDenied' || err?.$metadata?.httpStatusCode === 403
+          ? ' The R2 token needs Admin Read & Write to change CORS; set it in the Cloudflare dashboard instead.'
+          : '')
+    )
+  );
+
+  runR2FolderMigration({
+    log: prefixed('R2 migration', console.log),
+    logError: prefixed('R2 migration', console.error),
+  }).catch((err) => console.error('[R2 migration] Aborted:', err?.message || err));
+};
+
 // Connect Database
-connectDB();
+connectDB()
+  .then(startR2StartupTasks)
+  .catch((err) => console.error('[R2 startup tasks] Failed to start:', err?.message || err));
 
 const app = express();
 
