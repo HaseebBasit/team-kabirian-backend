@@ -19,6 +19,7 @@ const adminController = require('./controllers/adminController');
 const leadRoutes = require('./routes/leadRoutes');
 const publicRoutes = require('./routes/publicRoutes');
 const { protect, adminOnly } = require('./middlewares/authMiddleware');
+const { VIDEO_TOO_LARGE_MESSAGE } = require('./config/uploadLimits');
 
 // Background R2 maintenance after MongoDB connects. Never blocks or crashes the server:
 //  - bucket CORS for direct browser uploads (writes only if PUT is currently blocked)
@@ -134,7 +135,7 @@ app.use((req, res) => {
 app.use((err, req, res, next) => {
   if (!err) return next();
   if (err.code === 'LIMIT_FILE_SIZE') {
-    return res.status(413).json({ success: false, message: 'Video file size exceeds the 500MB limit.' });
+    return res.status(413).json({ success: false, message: VIDEO_TOO_LARGE_MESSAGE });
   }
   if (err.type === 'entity.parse.failed') {
     return res.status(400).json({ success: false, message: 'Invalid JSON body.' });

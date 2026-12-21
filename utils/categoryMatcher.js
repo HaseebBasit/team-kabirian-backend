@@ -408,8 +408,89 @@ function resolveSlotSubCategory(catEntry, ath, payload = {}) {
   return '';
 }
 
+// Per-slot result fields written by admins (scoring, medals, pools).
+const RESULT_SLOT_FIELDS = ['score', 'resultPosition', 'pool', 'resultNotes', 'isResultPublished'];
+
+/**
+ * Writes result fields (score, resultPosition, pool, resultNotes, isResultPublished) onto the
+ * matched category slot of an athlete without touching sibling categories. Only keys present in
+ * `patch` are written. String category entries (bare ids) are expanded into objects first.
+ * Legacy single-category athletes (no categories array) keep the fields on the athlete itself.
+ */
+function applyResultToAthleteCategory(ath, catTarget, patch = {}) {
+  const fields = {};
+  RESULT_SLOT_FIELDS.forEach((key) => {
+    if (patch[key] !== undefined) fields[key] = patch[key];
+  });
+  if (Object.keys(fields).length === 0) return;
+
+  if (catTarget.isLegacySingle || catTarget.catIndex < 0) {
+    Object.assign(ath, fields);
+    return;
+  }
+
+  const idx = catTarget.catIndex;
+  const patchEntry = (entry) => {
+    if (typeof entry === 'object' && entry !== null) {
+      const plain = typeof entry.toObject === 'function' ? entry.toObject() : { ...entry };
+      return { ...plain, ...fields };
+    }
+    const id = String(entry || catTarget.categoryId || '');
+    return {
+      categoryId: id,
+      _id: id,
+      categoryName: catTarget.categoryName || '',
+      name: catTarget.categoryName || '',
+      subCategory: catTarget.subCategory || '',
+      division: catTarget.subCategory || '',
+      ...fields,
+    };
+  };
+
+  ['categories', 'selectedCategories'].forEach((key) => {
+    if (Array.isArray(ath[key]) && ath[key].length > idx) {
+      ath[key][idx] = patchEntry(ath[key][idx]);
+    }
+  });
+
+  if (Array.isArray(ath.categoryVideos)) {
+    ath.categoryVideos.forEach((cv) => {
+      if (cv && cv.categoryIndex === idx) {
+        Object.keys(fields).forEach((key) => {
+          if (typeof cv.set === 'function') cv.set(key, fields[key]);
+          else cv[key] = fields[key];
+        });
+      }
+    });
+  }
+}
+
+/**
+ * Removes result data a team head must not see yet: judge notes always, score and medal until the
+ * slot's result is published. Mutates and returns a plain athlete object.
+ */
+function stripPrivateResultFields(ath) {
+  if (!ath || typeof ath !== 'object') return ath;
+  const scrub = (entry, extraKeys = []) => {
+    if (!entry || typeof entry !== 'object') return entry;
+    delete entry.resultNotes;
+    if (!entry.isResultPublished) {
+      ['resultPosition', 'score', ...extraKeys].forEach((key) => delete entry[key]);
+    }
+    return entry;
+  };
+  ['categories', 'selectedCategories', 'categoryVideos'].forEach((key) => {
+    if (Array.isArray(ath[key])) ath[key] = ath[key].map((entry) => scrub(entry));
+  });
+  // Root-level copies written by the pre-2026-12 medal sync (medal/position/result).
+  return scrub(ath, ['medal', 'position', 'result']);
+}
+
 module.exports = {
   cleanStr,
+  RESULT_SLOT_FIELDS,
+  applyResultToAthleteCategory,
+  stripPrivateResultFields,
   resolveSlotSubCategory,
   extractIdStr,
   findMatchedAthleteCategory,

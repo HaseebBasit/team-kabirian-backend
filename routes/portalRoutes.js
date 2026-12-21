@@ -10,6 +10,7 @@ const Notification = require('../models/Notification');
 const portalController = require('../controllers/portalController');
 const adminController = require('../controllers/adminController');
 const videoController = require('../controllers/videoController');
+const resultController = require('../controllers/resultController');
 const videoUpload = require('../middlewares/videoUploadMiddleware');
 const { extractYouTubeId, normalizeVideoUrl } = require('../utils/youtubeService');
 const { detectVideoProvider } = require('../utils/videoStorageService');
@@ -18,6 +19,8 @@ const {
   findTargetAthlete,
   findTargetAthleteCategory,
   applyVideoToAthleteCategory,
+  stripPrivateResultFields,
+  RESULT_SLOT_FIELDS,
 } = require('../utils/categoryMatcher');
 
 // Middlewares
@@ -205,12 +208,12 @@ const enrichRegistrationsWithCategories = async (registrations) => {
           ? ath.belt
           : 'General Category';
 
-        return {
+        return stripPrivateResultFields({
           ...ath,
           categoryName: (catName && !isHexId(catName)) ? catName : fallbackCatName,
           selectedCategories: normalizedCategories,
           categories: normalizedCategories,
-        };
+        });
       });
 
       return {
@@ -220,7 +223,12 @@ const enrichRegistrationsWithCategories = async (registrations) => {
     });
   } catch (enrichErr) {
     console.error('Error enriching registrations with categories:', enrichErr);
-    return registrations;
+    return registrations.map((reg) => ({
+      ...reg,
+      athletes: Array.isArray(reg.athletes)
+        ? reg.athletes.map((ath) => stripPrivateResultFields({ ...ath }))
+        : reg.athletes,
+    }));
   }
 };
 
@@ -555,6 +563,29 @@ router.put('/registrations/:id', protect, ownsRegistration('id'), async (req, re
                 }
               : {}),
           };
+        });
+
+        // Keep admin-owned result data (score, medal, pool, notes) on entries the team head did not change.
+        const prevAth = (existingReg.athletes || []).find(
+          (a) => ath._id && a._id && String(a._id) === String(ath._id)
+        );
+        const prevCats = prevAth
+          ? (Array.isArray(prevAth.selectedCategories) && prevAth.selectedCategories.length > 0
+              ? prevAth.selectedCategories
+              : prevAth.categories || [])
+          : [];
+        formattedCats.forEach((fc) => {
+          const prev = prevCats.find(
+            (pc) =>
+              pc && typeof pc === 'object' &&
+              String(pc.categoryId || pc._id || '') === String(fc.categoryId || '') &&
+              cleanStr(pc.subCategory || pc.division) === cleanStr(fc.subCategory)
+          );
+          if (prev) {
+            RESULT_SLOT_FIELDS.forEach((key) => {
+              if (prev[key] !== undefined) fc[key] = prev[key];
+            });
+          }
         });
 
         const primaryCat = formattedCats[0] || {
@@ -1289,6 +1320,9 @@ router.post('/portal/videos/presign', protect, ownsBodyRegistration, videoContro
 router.post('/portal/videos/confirm-upload', protect, ownsBodyRegistration, videoController.confirmVideoUpload);
 
 router.get('/notifications', protect, portalController.getPortalNotifications);
+
+// Published results (score, medal, pool) of the signed-in team head's athletes
+router.get('/results', protect, resultController.getMyPublishedResults);
 router.patch('/notifications/read-all', protect, portalController.markPortalNotificationsRead);
 
 module.exports = router;

@@ -30,10 +30,12 @@ const videoFilter = (req, file, cb) => {
   }
 };
 
+const { MAX_VIDEO_BYTES } = require('../config/uploadLimits');
+
 const videoUpload = multer({
   storage,
   limits: {
-    fileSize: 500 * 1024 * 1024, // 500MB max limit
+    fileSize: MAX_VIDEO_BYTES, // 850 MB, shared with the direct-to-R2 upload path
   },
   fileFilter: videoFilter,
 });

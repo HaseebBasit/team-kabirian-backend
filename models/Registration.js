@@ -1,4 +1,5 @@
 const mongoose = require('mongoose');
+const { stripPrivateResultFields } = require('../utils/categoryMatcher');
 
 const categoryVideoEntrySchema = new mongoose.Schema(
   {
@@ -117,5 +118,15 @@ const registrationSchema = new mongoose.Schema(
     strict: false,
   }
 );
+
+// Registration documents sent to clients (video upload / payment responses) never carry judge
+// notes, and carry a slot's score / medal only once that result is published. Admin screens read
+// registrations with .lean(), which skips this transform.
+registrationSchema.set('toJSON', {
+  transform(_doc, ret) {
+    if (Array.isArray(ret.athletes)) ret.athletes = ret.athletes.map((ath) => stripPrivateResultFields(ath));
+    return ret;
+  },
+});
 
 module.exports = mongoose.model('Registration', registrationSchema);

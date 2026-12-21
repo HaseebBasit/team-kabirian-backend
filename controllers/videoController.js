@@ -5,6 +5,7 @@ const Event = require('../models/Event');
 const Category = require('../models/Category');
 const Registration = require('../models/Registration');
 const { JWT_SECRET } = require('../config/security');
+const { MAX_VIDEO_BYTES, VIDEO_TOO_LARGE_MESSAGE } = require('../config/uploadLimits');
 const { extractYouTubeId, normalizeVideoUrl } = require('../utils/youtubeService');
 const {
   uploadVideoWithFailover,
@@ -23,7 +24,6 @@ const {
 } = require('../utils/categoryMatcher');
 
 const VIDEO_UPLOAD_TIMEOUT_MS = 600000; // 10 minutes (matches server.timeout)
-const MAX_VIDEO_BYTES = 500 * 1024 * 1024; // 500MB, same limit as the multipart fallback
 const PRESIGN_EXPIRES_SECONDS = 900; // 15 minutes to *start* the PUT; an upload in progress is not cut off
 const UPLOAD_TOKEN_TTL = '3h'; // time allowed between presign and confirm (slow connections)
 const VIDEO_EXT_RE = /\.(mp4|mov|avi|wmv|mkv|webm|m4v|3gp|flv)$/i;
@@ -165,7 +165,7 @@ exports.presignVideoUpload = async (req, res) => {
       return res.status(400).json({ success: false, message: 'The selected video file is empty or unreadable.' });
     }
     if (fileSize > MAX_VIDEO_BYTES) {
-      return res.status(413).json({ success: false, message: 'Video file size exceeds the 500MB limit.' });
+      return res.status(413).json({ success: false, message: VIDEO_TOO_LARGE_MESSAGE });
     }
 
     const slot = await resolveVideoSlot(regId, pickSlotFields(req.body));
@@ -259,7 +259,7 @@ exports.confirmVideoUpload = async (req, res) => {
     }
     if (head.contentLength > MAX_VIDEO_BYTES) {
       await deleteR2Object(claims.fileKey).catch((e) => console.error('R2 oversize cleanup failed:', e?.message || e));
-      return res.status(413).json({ success: false, message: 'Video file size exceeds the 500MB limit.' });
+      return res.status(413).json({ success: false, message: VIDEO_TOO_LARGE_MESSAGE });
     }
 
     const slot = await resolveVideoSlot(regId, {

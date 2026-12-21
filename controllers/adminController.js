@@ -10,26 +10,8 @@ const {
   getMatchedSubcategoryKey,
 } = require('../utils/categoryMatcher');
 
-// Safe Dynamic Result Model with strict: false (Prevents StrictModeError)
-const resultSchemaFields = {
-  eventId: { type: mongoose.Schema.Types.ObjectId, ref: 'Event', required: true },
-  categoryId: { type: String, default: '' },
-  categoryName: { type: String, default: 'General' },
-  subCategory: { type: String, default: 'Open' },
-  teamName: { type: String, default: '' },
-  playerName: { type: String, required: true },
-  position: { type: String, required: true },
-  score: { type: String, default: '' },
-  isPublished: { type: Boolean, default: false },
-};
-
-let Result;
-if (mongoose.models.Result) {
-  Result = mongoose.models.Result;
-  Result.schema.add(resultSchemaFields);
-} else {
-  Result = mongoose.model('Result', new mongoose.Schema(resultSchemaFields, { timestamps: true, strict: false }));
-}
+const Result = require('../models/Result');
+const resultController = require('./resultController');
 
 const extractIdStr = (val) => {
   if (!val) return '';
@@ -1074,146 +1056,18 @@ exports.updatePaymentStatus = async (req, res) => {
 // ==========================================
 // 7. TOURNAMENT RESULTS & PODIUM MANAGEMENT
 // ==========================================
-const syncAthleteMedalInRegistration = async (eventId, playerName, position, score, isPublished) => {
-  try {
-    if (!eventId || !mongoose.Types.ObjectId.isValid(String(eventId))) return;
-
-    const regs = await Registration.find({
-      $or: [
-        { eventId: new mongoose.Types.ObjectId(String(eventId)) },
-        { eventId: String(eventId) },
-      ],
-    });
-
-    for (const reg of regs) {
-      let modified = false;
-      const updatedAthletes = (reg.athletes || []).map((ath) => {
-        const athObj = ath.toObject ? ath.toObject() : { ...ath };
-        if ((athObj.name || '').trim().toLowerCase() === (playerName || '').trim().toLowerCase()) {
-          modified = true;
-          return {
-            ...athObj,
-            medal: position,
-            position: position,
-            result: position,
-            score: score || athObj.score || '',
-            isResultPublished: Boolean(isPublished),
-          };
-        }
-        return athObj;
-      });
-
-      if (modified) {
-        await Registration.updateOne(
-          { _id: reg._id },
-          { $set: { athletes: updatedAthletes } }
-        );
-      }
-    }
-
-    if (isPublished) {
-      await Event.findByIdAndUpdate(eventId, {
-        $set: { isResultsPublished: true, resultsPublished: true },
-      });
-    }
-  } catch (err) {
-    console.warn('syncAthleteMedalInRegistration warning:', err.message);
-  }
-};
-
-exports.assignResult = async (req, res) => {
-  try {
-    const {
-      eventId,
-      categoryId,
-      categoryName,
-      subCategory,
-      teamName,
-      playerName,
-      position,
-      score,
-      isPublished,
-    } = req.body;
-
-    if (!eventId || !playerName) {
-      return res.status(400).json({
-        success: false,
-        message: 'eventId and playerName are required.',
-      });
-    }
-
-  const savedResult = await Result.findOneAndUpdate(
-      {
-        eventId: new mongoose.Types.ObjectId(String(eventId)),
-        playerName: playerName.trim(),
-        categoryName: categoryName || 'General',
-      },
-      {
-        $set: {
-          eventId: new mongoose.Types.ObjectId(String(eventId)),
-          categoryId: categoryId ? String(categoryId) : '',
-          categoryName: categoryName || 'General',
-          subCategory: subCategory || 'Open',
-          teamName: teamName || 'Registered Team',
-          playerName: playerName.trim(),
-          position: position || '1st (Gold 🥇)',
-          score: score || '9.85',
-          isPublished: Boolean(isPublished),
-        },
-      },
-      { upsert: true, returnDocument: 'after', strict: false }
-    );
-
-    await syncAthleteMedalInRegistration(eventId, playerName, position, score, isPublished);
-
-    return res.status(200).json({
-      success: true,
-      message: 'Result assigned successfully.',
-      data: savedResult,
-    });
-  } catch (error) {
-    console.error('assignResult Error:', error);
-    return res.status(500).json({ success: false, message: 'Server error. Please try again.' });
-  }
-};
-
-exports.toggleResultPublish = async (req, res) => {
-  try {
-    const { id } = req.params;
-    if (!id || id === 'undefined' || !mongoose.Types.ObjectId.isValid(String(id))) {
-      return res.status(400).json({ success: false, message: 'Valid Result ID is required.' });
-    }
-
-    const existing = await Result.findById(id);
-    if (!existing) {
-      return res.status(404).json({ success: false, message: 'Result not found.' });
-    }
-
-    existing.isPublished = !existing.isPublished;
-    await existing.save();
-
-    await syncAthleteMedalInRegistration(
-      existing.eventId,
-      existing.playerName,
-      existing.position,
-      existing.score,
-      existing.isPublished
-    );
-
-    return res.status(200).json({
-      success: true,
-      message: 'Result visibility updated.',
-      data: existing,
-    });
-  } catch (error) {
-    console.error('toggleResultPublish Error:', error);
-    return res.status(500).json({ success: false, message: 'Server error. Please try again.' });
-  }
-};
+// Scoring, medals and pools live in resultController (per athlete + category + sub-category slot).
+exports.assignResult = resultController.assignResult;
+exports.toggleResultPublish = resultController.toggleResultPublish;
+exports.rankPoolResults = resultController.rankPoolResults;
+exports.autoSplitPools = resultController.autoSplitPools;
+exports.assignPool = resultController.assignPool;
 
 exports.getPublicResults = async (req, res) => {
   try {
+    // Unauthenticated: judge notes and registration identifiers stay private.
     const results = await Result.find({ isPublished: true })
+      .select('-resultNotes -registrationId -athleteId -athleteIndex')
       .populate('eventId', 'title eventDate eventType')
       .sort({ createdAt: -1 })
       .lean();

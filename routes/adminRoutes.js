@@ -80,6 +80,12 @@ router.put('/results/:id/toggle-publish', protect, adminOnly, adminController.to
 router.get('/admin/results', adminController.getPublicResults);
 router.post('/admin/results', protect, adminOnly, adminController.assignResult);
 router.put('/admin/results/:id/toggle-publish', protect, adminOnly, adminController.toggleResultPublish);
+// Per-pool ranking: awards Gold, Silver, 1st Bronze, 2nd Bronze by score, Participation to the rest
+router.post('/results/rank-pool', protect, adminOnly, adminController.rankPoolResults);
+
+// 5B. POOLS (split a large category / division into pools)
+router.post('/pools/auto-split', protect, adminOnly, adminController.autoSplitPools);
+router.put('/pools/assign', protect, adminOnly, adminController.assignPool);
 
 // 6. PAYMENTS LIST
 router.get('/events/:eventId/payments', protect, adminOnly, adminController.getPayments);

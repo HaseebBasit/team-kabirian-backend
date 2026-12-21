@@ -17,7 +17,7 @@ const eventSummary = (event) => ({
 exports.getPublicResults = async (_req, res) => {
   try {
     const rows = await Result.find({ isPublished: true })
-      .select('playerName position score categoryName subCategory teamName eventId')
+      .select('playerName position score pool categoryName subCategory teamName eventId')
       .populate({ path: 'eventId', select: 'title eventDate eventType status' })
       .sort({ createdAt: -1 })
       .lean();
@@ -29,6 +29,7 @@ exports.getPublicResults = async (_req, res) => {
         playerName: row.playerName,
         position: row.position,
         score: row.score,
+        pool: row.pool ?? null,
         categoryName: row.categoryName,
         subCategory: row.subCategory,
         teamName: row.teamName,
@@ -104,7 +105,7 @@ exports.getPublicResultsForEvent = async (req, res) => {
     if (!event) return res.status(404).json({ success: false, message: 'Event not found.' });
 
     const rows = await Result.find({ eventId, isPublished: true })
-      .select('categoryId categoryName subCategory playerName teamName position score createdAt')
+      .select('categoryId categoryName subCategory pool playerName teamName position score createdAt')
       .sort({ createdAt: 1 })
       .lean();
 
@@ -122,6 +123,7 @@ exports.getPublicResultsForEvent = async (req, res) => {
         position: row.position,
         score: row.score,
         subCategory: row.subCategory,
+        pool: row.pool ?? null,
       });
     }
 
