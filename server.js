@@ -6,7 +6,7 @@ const cors = require('cors');
 const helmet = require('helmet');
 const { rateLimit } = require('express-rate-limit');
 const connectDB = require('./config/db');
-const { allowedOrigins } = require('./config/security'); // exits if JWT_SECRET is missing
+const { allowedOrigins, MAX_ADMIN_MEMBERS } = require('./config/security'); // exits if JWT_SECRET is missing
 
 // Route & Controller Imports
 const portalRoutes = require('./routes/portalRoutes');
@@ -85,20 +85,37 @@ app.use(
 app.use(express.json({ limit: '1mb' }));
 
 // 3. Rate limiting
-const limiter = (windowMinutes, limit, message) =>
+const limiter = (windowMinutes, limit, message, extraOptions = {}) =>
   rateLimit({
     windowMs: windowMinutes * 60 * 1000,
     limit,
     standardHeaders: 'draft-8',
     legacyHeaders: false,
     message: { success: false, message },
+    ...extraOptions,
   });
 
-const authLimiter = limiter(15, 20, 'Too many login attempts. Please try again in 15 minutes.');
-const adminLoginLimiter = limiter(60, 10, 'Too many admin login attempts. Please try again in an hour.');
+// Sized so up to MAX_ADMIN_MEMBERS (default 10) admins/judges can log in, stream videos,
+// and submit scores simultaneously from the same venue/office IP without hitting 429s.
+const authLimiter = limiter(
+  15,
+  Math.max(60, MAX_ADMIN_MEMBERS * 6),
+  'Too many login attempts. Please try again in 15 minutes.',
+  { skipSuccessfulRequests: true }
+);
+const adminLoginLimiter = limiter(
+  60,
+  Math.max(60, MAX_ADMIN_MEMBERS * 6),
+  'Too many admin login attempts. Please try again in an hour.',
+  { skipSuccessfulRequests: true }
+);
 const registerLimiter = limiter(60, 10, 'Too many accounts created from this network. Please try again later.');
 const leadLimiter = limiter(60, 5, 'Too many messages sent. Please try again later.');
-const apiLimiter = limiter(15, 600, 'Too many requests. Please slow down.');
+const apiLimiter = limiter(
+  15,
+  Math.max(3000, MAX_ADMIN_MEMBERS * 300),
+  'Too many requests. Please slow down.'
+);
 
 app.use('/api/', apiLimiter);
 app.use('/api/v1/auth/login', authLimiter);

@@ -7,8 +7,70 @@ const {
   cleanStr,
   findTargetAthlete,
   findTargetAthleteCategory,
-  applyResultToAthleteCategory,
 } = require('../utils/categoryMatcher');
+
+const RESULT_SLOT_FIELDS = ['score', 'resultPosition', 'pool', 'resultNotes', 'isResultPublished'];
+
+/**
+ * Builds a MongoDB dot-notation `$set` map for a single athlete + category slot so concurrent
+ * judges scoring different athletes/categories/pools within the same Registration document
+ * never overwrite each other (no full `athletes` array replace via `reg.save()`).
+ */
+function buildSlotAtomicSet(athlete, athleteIndex, catTarget, patch = {}) {
+  const fields = {};
+  RESULT_SLOT_FIELDS.forEach((key) => {
+    if (patch[key] !== undefined) fields[key] = patch[key];
+  });
+  const setOps = {};
+  if (Object.keys(fields).length === 0 || athleteIndex < 0) return setOps;
+
+  if (catTarget.isLegacySingle || catTarget.catIndex < 0) {
+    Object.keys(fields).forEach((key) => {
+      setOps[`athletes.${athleteIndex}.${key}`] = fields[key];
+    });
+    return setOps;
+  }
+
+  const idx = catTarget.catIndex;
+  ['categories', 'selectedCategories'].forEach((arrayKey) => {
+    if (!Array.isArray(athlete[arrayKey]) || athlete[arrayKey].length <= idx) return;
+    const entry = athlete[arrayKey][idx];
+    if (typeof entry === 'object' && entry !== null) {
+      Object.keys(fields).forEach((key) => {
+        setOps[`athletes.${athleteIndex}.${arrayKey}.${idx}.${key}`] = fields[key];
+      });
+    } else {
+      const id = String(entry || catTarget.categoryId || '');
+      setOps[`athletes.${athleteIndex}.${arrayKey}.${idx}`] = {
+        categoryId: id,
+        _id: id,
+        categoryName: catTarget.categoryName || '',
+        name: catTarget.categoryName || '',
+        subCategory: catTarget.subCategory || '',
+        division: catTarget.subCategory || '',
+        ...fields,
+      };
+    }
+  });
+
+  if (Array.isArray(athlete.categoryVideos)) {
+    athlete.categoryVideos.forEach((cv, cvIdx) => {
+      if (cv && cv.categoryIndex === idx) {
+        Object.keys(fields).forEach((key) => {
+          setOps[`athletes.${athleteIndex}.categoryVideos.${cvIdx}.${key}`] = fields[key];
+        });
+      }
+    });
+  }
+
+  return setOps;
+}
+
+async function atomicUpdateSlot(reg, athlete, athleteIndex, catTarget, patch) {
+  const setOps = buildSlotAtomicSet(athlete, athleteIndex, catTarget, patch);
+  if (Object.keys(setOps).length === 0) return;
+  await Registration.updateOne({ _id: reg._id }, { $set: setOps });
+}
 const {
   RANKED_POSITIONS,
   MAX_POOLS,
@@ -107,15 +169,13 @@ async function syncResultToSlot(result, categoryNameMap) {
   try {
     const found = await findSlotForResult(result, categoryNameMap);
     if (!found) return false;
-    applyResultToAthleteCategory(found.athlete, found.catTarget, {
+    await atomicUpdateSlot(found.reg, found.athlete, found.athleteIndex, found.catTarget, {
       score: scoreValue(result.score),
       resultPosition: result.position || '',
       pool: result.pool ?? null,
       resultNotes: result.resultNotes || '',
       isResultPublished: Boolean(result.isPublished),
     });
-    found.reg.markModified('athletes');
-    await found.reg.save();
     return true;
   } catch (err) {
     console.warn('syncResultToSlot warning:', err.message);
@@ -270,15 +330,13 @@ exports.assignResult = async (req, res) => {
     }
 
     if (slot) {
-      applyResultToAthleteCategory(slot.athlete, slot.catTarget, {
+      await atomicUpdateSlot(slot.reg, slot.athlete, slot.athleteIndex, slot.catTarget, {
         score: saved.score,
         resultPosition: saved.position,
         pool: saved.pool,
         resultNotes: saved.resultNotes,
         isResultPublished: saved.isPublished,
       });
-      slot.reg.markModified('athletes');
-      await slot.reg.save();
     } else {
       await syncResultToSlot(saved, categoryNameMap);
     }
@@ -432,13 +490,20 @@ async function syncPoolsToResults(eventId, categoryName, assignments) {
   if (ops.length > 0) await Result.bulkWrite(ops);
 }
 
-async function saveRegistrations(assignments) {
-  const regs = new Map();
-  assignments.forEach(({ reg }) => regs.set(String(reg._id), reg));
-  for (const reg of regs.values()) {
-    reg.markModified('athletes');
-    await reg.save();
+async function savePoolAssignmentsAtomically(assignments) {
+  const opsByReg = new Map();
+  for (const { reg, athlete, athleteIndex, catTarget, pool } of assignments) {
+    const id = String(reg._id);
+    const setOps = buildSlotAtomicSet(athlete, athleteIndex, catTarget, { pool });
+    if (Object.keys(setOps).length === 0) continue;
+    const existing = opsByReg.get(id) || {};
+    opsByReg.set(id, { ...existing, ...setOps });
   }
+  const bulkOps = [];
+  for (const [id, setOps] of opsByReg.entries()) {
+    bulkOps.push({ updateOne: { filter: { _id: new mongoose.Types.ObjectId(id) }, update: { $set: setOps } } });
+  }
+  if (bulkOps.length > 0) await Registration.bulkWrite(bulkOps);
 }
 
 function validateSlotRequest(body) {
@@ -484,8 +549,7 @@ exports.autoSplitPools = async (req, res) => {
       pool: effectivePools > 0 ? (i % effectivePools) + 1 : null,
     }));
 
-    assignments.forEach(({ athlete, catTarget, pool }) => applyResultToAthleteCategory(athlete, catTarget, { pool }));
-    await saveRegistrations(assignments);
+    await savePoolAssignmentsAtomically(assignments);
     await syncPoolsToResults(eventId, String(categoryName || '').trim(), assignments);
 
     const pools = [];
@@ -526,8 +590,7 @@ exports.assignPool = async (req, res) => {
     }
 
     const assignments = [{ ...resolved[0], pool }];
-    applyResultToAthleteCategory(assignments[0].athlete, assignments[0].catTarget, { pool });
-    await saveRegistrations(assignments);
+    await savePoolAssignmentsAtomically(assignments);
     await syncPoolsToResults(body.eventId, String(body.categoryName || '').trim(), assignments);
 
     return res.status(200).json({

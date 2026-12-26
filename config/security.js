@@ -17,6 +17,11 @@ const ADMIN_SECRET_KEY = String(process.env.ADMIN_SECRET_KEY || '').trim().repla
 const USER_TOKEN_TTL = '7d';
 const ADMIN_TOKEN_TTL = '12h';
 
+// Maximum simultaneous admin/judge portal members supported behind shared networks.
+const parsedMaxAdmins = Number(process.env.MAX_ADMIN_MEMBERS);
+const MAX_ADMIN_MEMBERS =
+  Number.isInteger(parsedMaxAdmins) && parsedMaxAdmins > 0 ? parsedMaxAdmins : 10;
+
 // Origins allowed to call the API from a browser. Override with a comma-separated
 // ALLOWED_ORIGINS env var; localhost is only allowed outside production.
 const allowedOrigins = (process.env.ALLOWED_ORIGINS || 'https://www.tkdloverspak.com,https://tkdloverspak.com')
@@ -39,6 +44,7 @@ module.exports = {
   ADMIN_SECRET_KEY,
   USER_TOKEN_TTL,
   ADMIN_TOKEN_TTL,
+  MAX_ADMIN_MEMBERS,
   allowedOrigins,
   safeEqual,
 };
