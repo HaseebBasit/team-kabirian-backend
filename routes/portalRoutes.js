@@ -6,6 +6,7 @@ const mongoose = require('mongoose');
 const Event = require('../models/Event');
 const Category = require('../models/Category');
 const Registration = require('../models/Registration');
+const { findRegistrations } = require('../utils/registrationCache');
 const Notification = require('../models/Notification');
 const portalController = require('../controllers/portalController');
 const adminController = require('../controllers/adminController');
@@ -249,7 +250,7 @@ router.get('/dashboard', protect, async (req, res) => {
       .sort({ eventDate: 1 })
       .lean();
 
-    const myRegistrations = await Registration.find({
+    const myRegistrations = await findRegistrations({
       $or: [
         ...(userObjId ? [{ userId: userObjId }, { user: userObjId }, { 'teamId.userId': userObjId }, { createdBy: userObjId }] : []),
         { userId: userIdStr },
@@ -258,10 +259,10 @@ router.get('/dashboard', protect, async (req, res) => {
         { createdBy: userIdStr },
         ...(userEmail ? [{ coachEmail: userEmail }, { email: userEmail }, { coachEmail: new RegExp(`^${userEmail}$`, 'i') }, { email: new RegExp(`^${userEmail}$`, 'i') }] : []),
       ],
-    })
-      .populate('eventId', 'title eventDate eventType status standardDeadline coverImageUrl videoSubmissionsOpen isVideoUnlocked')
-      .sort({ createdAt: -1 })
-      .lean();
+    }, {
+      sort: { createdAt: -1 },
+      populate: [['eventId', 'title eventDate eventType status standardDeadline coverImageUrl videoSubmissionsOpen isVideoUnlocked']],
+    });
 
     const enrichedMyRegistrations = await enrichRegistrationsWithCategories(myRegistrations);
 

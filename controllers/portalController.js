@@ -1,5 +1,6 @@
 const mongoose = require('mongoose');
 const Registration = require('../models/Registration');
+const { findRegistrations } = require('../utils/registrationCache');
 const Payment = require('../models/Payment');
 const Event = require('../models/Event');
 const Category = require('../models/Category');
@@ -220,10 +221,12 @@ exports.getPortalNotifications = async (req, res) => {
     const queryConditions = [{ teamHeadId: userId }, { userId: userId }];
     if (team?._id) queryConditions.push({ teamId: team._id });
 
-    const myRegistrations = await Registration.find({$or: queryConditions })
-      .populate('eventId', 'title eventType videoSubmissionsOpen isVideoUnlocked')
-      .sort({ updatedAt: -1 })
-      .lean();
+    const myRegistrations = await findRegistrations({$or: queryConditions }, {
+      sort: { updatedAt: -1 },
+      populate: [
+        ['eventId', 'title eventType videoSubmissionsOpen isVideoUnlocked'],
+      ],
+    });
 
     let notifications = [];
 

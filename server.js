@@ -20,6 +20,7 @@ const leadRoutes = require('./routes/leadRoutes');
 const publicRoutes = require('./routes/publicRoutes');
 const { protect, adminOnly } = require('./middlewares/authMiddleware');
 const { VIDEO_TOO_LARGE_MESSAGE } = require('./config/uploadLimits');
+const { findRegistrations } = require('./utils/registrationCache');
 
 // Background R2 maintenance after MongoDB connects. Never blocks or crashes the server:
 //  - bucket CORS for direct browser uploads (writes only if PUT is currently blocked)
@@ -53,6 +54,17 @@ const startR2StartupTasks = () => {
 
 // Connect Database
 connectDB()
+  .then(async () => {
+    // Load registrations before the first admin request needs them (and before the R2 tasks
+    // compete for the same database bandwidth).
+    try {
+      const started = Date.now();
+      const docs = await findRegistrations();
+      console.log(`[Registration cache] Loaded ${docs.length} registrations in ${Date.now() - started} ms.`);
+    } catch (err) {
+      console.warn('[Registration cache] Warm-up failed:', err?.message || err);
+    }
+  })
   .then(startR2StartupTasks)
   .catch((err) => console.error('[R2 startup tasks] Failed to start:', err?.message || err));
 

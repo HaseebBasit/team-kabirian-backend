@@ -2,6 +2,7 @@ const mongoose = require('mongoose');
 const Event = require('../models/Event');
 const Category = require('../models/Category');
 const Registration = require('../models/Registration');
+const { findRegistrations } = require('../utils/registrationCache');
 const Notification = require('../models/Notification');
 const User = require('../models/User');
 const {
@@ -139,11 +140,13 @@ exports.getAdminDashboard = async (req, res) => {
   try {
     const [events, rawRegistrations, categories, results] = await Promise.all([
       Event.find().sort({ eventDate: 1 }).lean(),
-      Registration.find({ registrationStatus: { $ne: 'draft' }, paymentStatus: { $ne: 'unpaid' } })
-        .populate('userId', 'name email phone phoneNumber teamName')
-        .populate('eventId', 'title eventDate eventType status standardDeadline isResultsPublished')
-        .sort({ createdAt: -1 })
-        .lean(),
+      findRegistrations({ registrationStatus: { $ne: 'draft' }, paymentStatus: { $ne: 'unpaid' } }, {
+        sort: { createdAt: -1 },
+        populate: [
+          ['userId', 'name email phone phoneNumber teamName'],
+          ['eventId', 'title eventDate eventType status standardDeadline isResultsPublished'],
+        ],
+      }),
       Category.find().lean(),
       Result.find().sort({ createdAt: -1 }).lean(),
     ]);
@@ -226,12 +229,24 @@ exports.getAdminDashboard = async (req, res) => {
 exports.getNotifications = async (req, res) => {
   try {
     const Registration = mongoose.models.Registration || mongoose.model('Registration', new mongoose.Schema({}, { strict: false }));
-    const recentRegs = await Registration.find({ registrationStatus: { $ne: 'draft' }, paymentStatus: { $ne: 'unpaid' } }).sort({ createdAt: -1 }).limit(10).lean();
+    const recentRegs = await Registration.aggregate([
+      { $match: { registrationStatus: { $ne: 'draft' }, paymentStatus: { $ne: 'unpaid' } } },
+      { $sort: { createdAt: -1 } },
+      { $limit: 10 },
+      {
+        $project: {
+          teamName: 1,
+          createdAt: 1,
+          status: 1,
+          athletesCount: { $cond: [{ $isArray: '$athletes' }, { $size: '$athletes' }, 0] },
+        },
+      },
+    ]);
 
     const notifications = recentRegs.map((reg, idx) => ({
       _id: reg._id || idx,
       title: 'New Team Registration',
-      message: `${reg.teamName || 'A team'} has registered for tournament with ${reg.athletes?.length || 0} athletes.`,
+      message: `${reg.teamName || 'A team'} has registered for tournament with ${reg.athletesCount} athletes.`,
       type: 'registration',
       createdAt: reg.createdAt || new Date(),
       read: reg.status === 'approved',
@@ -264,7 +279,7 @@ exports.getEventCategories = async (req, res) => {
 
     const [categories, registrations] = await Promise.all([
       Category.find(categoryQuery).lean(),
-      Registration.find(
+      findRegistrations(
         eventId && mongoose.Types.ObjectId.isValid(String(eventId))
           ? {
               $or: [
@@ -276,7 +291,7 @@ exports.getEventCategories = async (req, res) => {
               paymentStatus: { $ne: 'unpaid' },
             }
           : { registrationStatus: { $ne: 'draft' }, paymentStatus: { $ne: 'unpaid' } }
-      ).lean(),
+      ),
     ]);
 
     const enrichedCategories = categories.map((cat) => {
@@ -367,11 +382,13 @@ exports.getEventRegistrations = async (req, res) => {
       };
     }
 
-    const registrations = await Registration.find({ ...query, registrationStatus: { $ne: 'draft' }, paymentStatus: { $ne: 'unpaid' } })
-      .populate('userId', 'name email phone phoneNumber teamName')
-      .populate('eventId', 'title eventDate eventType status standardDeadline')
-      .sort({ createdAt: -1 })
-      .lean();
+    const registrations = await findRegistrations({ ...query, registrationStatus: { $ne: 'draft' }, paymentStatus: { $ne: 'unpaid' } }, {
+      sort: { createdAt: -1 },
+      populate: [
+        ['userId', 'name email phone phoneNumber teamName'],
+        ['eventId', 'title eventDate eventType status standardDeadline'],
+      ],
+    });
 
     const formatted = registrations.map(formatRegistrationForAdmin);
 
@@ -1029,11 +1046,13 @@ exports.getPayments = async (req, res) => {
       };
     }
 
-    const registrations = await Registration.find({ ...query, registrationStatus: { $ne: 'draft' }, paymentStatus: { $ne: 'unpaid' } })
-      .populate('userId', 'name email phone teamName')
-      .populate('eventId', 'title eventDate')
-      .sort({ createdAt: -1 })
-      .lean();
+    const registrations = await findRegistrations({ ...query, registrationStatus: { $ne: 'draft' }, paymentStatus: { $ne: 'unpaid' } }, {
+      sort: { createdAt: -1 },
+      populate: [
+        ['userId', 'name email phone teamName'],
+        ['eventId', 'title eventDate'],
+      ],
+    });
 
     const payments = registrations.map(formatRegistrationForAdmin);
 

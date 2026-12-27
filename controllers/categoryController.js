@@ -1,6 +1,7 @@
 const mongoose = require('mongoose');
 const Category = require('../models/Category');
 const Registration = require('../models/Registration');
+const { findRegistrations } = require('../utils/registrationCache');
 const Event = require('../models/Event');
 
 const extractIdString = (val) => {
@@ -35,7 +36,7 @@ const enrichCategoriesWithCounts = async (categories, eventId) => {
     };
   }
 
-  const registrations = await Registration.find(regQuery).lean();
+  const registrations = await findRegistrations(regQuery);
 
   return categories.map((cat, idx) => {
     const catIdStr = extractIdString(cat._id);

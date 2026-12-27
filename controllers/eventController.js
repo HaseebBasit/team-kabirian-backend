@@ -2,6 +2,7 @@ const mongoose = require('mongoose');
 const Event = require('../models/Event');
 const Category = require('../models/Category');
 const Registration = require('../models/Registration');
+const { findRegistrations } = require('../utils/registrationCache');
 const Result = require('../models/Result');
 const {
   cleanStr,
@@ -210,7 +211,7 @@ exports.getEvents = async (req, res) => {
     const [events, allCategories, allRegistrations] = await Promise.all([
       Event.find().sort({ createdAt: -1 }).lean(),
       Category.find().lean(),
-      Registration.find().lean(),
+      findRegistrations(),
     ]);
 
     const now = new Date();
@@ -324,13 +325,13 @@ exports.getEventById = async (req, res) => {
 
     const [allCategories, eventRegistrations] = await Promise.all([
       Category.find().lean(),
-      Registration.find({
+      findRegistrations({
         $or: [
           { eventId: event._id },
           { eventId: eventIdStr },
           { event: event._id },
         ],
-      }).lean(),
+      }),
     ]);
 
     let eventCategories = allCategories.filter((cat) => {
