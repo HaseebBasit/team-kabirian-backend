@@ -3,6 +3,7 @@ const router = express.Router();
 const adminController = require('../controllers/adminController');
 const eventController = require('../controllers/eventController');
 const categoryController = require('../controllers/categoryController');
+const resultCardController = require('../controllers/resultCardController');
 const { protect, adminOnly } = require('../middlewares/authMiddleware');
 
 // 0. EVENT MANAGEMENT (ADMIN)
@@ -82,6 +83,10 @@ router.post('/admin/results', protect, adminOnly, adminController.assignResult);
 router.put('/admin/results/:id/toggle-publish', protect, adminOnly, adminController.toggleResultPublish);
 // Per-pool ranking: awards Gold, Silver, 1st Bronze, 2nd Bronze by score, Participation to the rest
 router.post('/results/rank-pool', protect, adminOnly, adminController.rankPoolResults);
+
+// 5A. RESULT CARDS (finalised podium card per division / pool, shown on the public Results page)
+router.get('/result-cards', protect, adminOnly, resultCardController.getAdminResultCards);
+router.post('/result-cards', protect, adminOnly, resultCardController.saveResultCard);
 
 // 5B. POOLS (split a large category / division into pools)
 router.post('/pools/auto-split', protect, adminOnly, adminController.autoSplitPools);

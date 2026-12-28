@@ -1,4 +1,5 @@
 const Result = require('../models/Result');
+const ResultCard = require('../models/ResultCard');
 const Event = require('../models/Event');
 const mongoose = require('mongoose');
 
@@ -49,7 +50,7 @@ exports.getPublicResults = async (_req, res) => {
 
 exports.getPublicResultEvents = async (_req, res) => {
   try {
-    const [events, rows] = await Promise.all([
+    const [events, resultRows, cardRows] = await Promise.all([
       Event.find({ status: { $in: publicEventStatuses } })
         .select('title description coverImageUrl eventType eventDate status')
         .sort({ eventDate: -1 })
@@ -57,10 +58,13 @@ exports.getPublicResultEvents = async (_req, res) => {
       Result.find({ isPublished: true })
         .select('eventId categoryId categoryName')
         .lean(),
+      ResultCard.find({ published: true })
+        .select('eventId categoryId categoryName')
+        .lean(),
     ]);
 
     const resultsByEvent = new Map();
-    for (const row of rows) {
+    for (const row of [...resultRows, ...cardRows]) {
       const eventId = String(row.eventId);
       if (!resultsByEvent.has(eventId)) resultsByEvent.set(eventId, new Map());
       const categoryKey = row.categoryId
