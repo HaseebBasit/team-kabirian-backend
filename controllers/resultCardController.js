@@ -1,8 +1,7 @@
 const mongoose = require('mongoose');
 const Event = require('../models/Event');
 const ResultCard = require('../models/ResultCard');
-const { cleanStr } = require('../utils/categoryMatcher');
-const { RANKED_POSITIONS, MAX_POOLS, normalizePosition, parsePool } = require('../utils/resultPositions');
+const { RANKED_POSITIONS, MAX_POOLS, normalizePosition, parsePool, parseScore } = require('../utils/resultPositions');
 
 const PUBLIC_EVENT_STATUSES = ['upcoming', 'live', 'closed', 'ended'];
 // The public list is polled by every visitor: keep it in memory briefly instead of re-reading Atlas.
@@ -30,6 +29,8 @@ function parseRows(raw) {
     if (byPosition.has(position)) return { error: `${position} is used more than once.` };
     const countryCode = cleanText(row.countryCode, 10).toLowerCase() || 'pk';
     if (!/^[a-z]{2}$/.test(countryCode)) return { error: `Invalid country code for ${name}.` };
+    const score = parseScore(row.score);
+    if (Number.isNaN(score)) return { error: `Invalid score for ${name}.` };
     byPosition.set(position, {
       position,
       name,
@@ -37,6 +38,7 @@ function parseRows(raw) {
       city: cleanText(row.city, 60),
       countryCode,
       athleteId: cleanText(row.athleteId, 40),
+      score,
     });
   }
   return { rows: RANKED_POSITIONS.filter((p) => byPosition.has(p)).map((p) => byPosition.get(p)) };
@@ -60,7 +62,7 @@ exports.getAdminResultCards = async (req, res) => {
 // ==========================================
 // POST /admin/result-cards — create or replace the card of one division / pool
 // Body: { eventId, categoryId, categoryName, subCategory, pool, declaredBy, published,
-//         rows: [{ position, name, team, city, countryCode, athleteId? }] }
+//         rows: [{ position, name, team, city, countryCode, athleteId?, score? }] }
 // ==========================================
 exports.saveResultCard = async (req, res) => {
   try {
@@ -83,7 +85,7 @@ exports.saveResultCard = async (req, res) => {
       return res.status(404).json({ success: false, message: 'Tournament not found.' });
     }
 
-    const cardKey = [body.eventId.toLowerCase(), categoryId || cleanStr(categoryName), cleanStr(subCategory), pool || 0].join('|');
+    const cardKey = ResultCard.buildCardKey({ eventId: body.eventId, categoryId, categoryName, subCategory, pool });
     const update = {
       $set: {
         eventId: new mongoose.Types.ObjectId(body.eventId),
@@ -94,6 +96,7 @@ exports.saveResultCard = async (req, res) => {
         declaredBy: cleanText(body.declaredBy, 80),
         rows,
         published,
+        status: published ? 'published' : 'draft',
       },
     };
     const save = () =>
