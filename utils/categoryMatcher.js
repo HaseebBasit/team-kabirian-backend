@@ -380,6 +380,64 @@ function applyVideoToAthleteCategory(
   }
 }
 
+const describeEntry = (entry) => {
+  const isObject = typeof entry === 'object' && entry !== null;
+  return {
+    id: isObject ? extractIdStr(entry.categoryId || entry._id || entry.id) : String(entry || '').trim(),
+    name: isObject ? cleanStr(entry.categoryName || entry.name || entry.title) : '',
+    sub: isObject
+      ? cleanStr(entry.subCategory || entry.selectedSubcategory || entry.division || entry.subDivision)
+      : '',
+  };
+};
+
+const isSameCategory = (a, b) => Boolean((a.id && b.id && a.id === b.id) || (a.name && b.name && a.name === b.name));
+
+/**
+ * The categoryVideos record of one category entry, or null.
+ * An athlete can enter one category twice with different divisions. The division then has to match too,
+ * so a video sent for one of those entries is never reported for the other.
+ */
+function findSlotVideoRecord(categoryVideos, entries, idx, categoryName = '') {
+  const self = describeEntry(entries[idx]);
+  if (!self.name) self.name = cleanStr(categoryName);
+  const enteredOnce = entries.filter((entry) => isSameCategory(describeEntry(entry), self)).length <= 1;
+
+  const videos = (Array.isArray(categoryVideos) ? categoryVideos : [])
+    .filter((cv) => cv && (cv.videoUrl || cv.youtubeId))
+    .map((cv) => ({ cv, about: describeEntry(cv) }));
+  const isForSelf = ({ about }) => isSameCategory(about, self) && (enteredOnce || about.sub === self.sub);
+
+  const found =
+    videos.find(
+      (v) =>
+        v.cv.categoryIndex === idx &&
+        ((!v.about.id && !v.about.name) || isForSelf(v) || (!v.about.sub && isSameCategory(v.about, self)))
+    ) || videos.find(isForSelf);
+  return found ? found.cv : null;
+}
+
+/**
+ * Used when an athlete's category list is replaced: returns, for each new entry, the previous entry whose
+ * video it keeps (or null). Same category + division wins; an entry whose division was changed keeps the
+ * video of the entry it replaced. No previous entry is used twice, so a video is never copied.
+ */
+function matchPreviousEntries(newEntries, previousEntries) {
+  const previous = previousEntries.map((entry) => ({ entry, about: describeEntry(entry), used: false }));
+  const next = newEntries.map(describeEntry);
+  const take = (match) => {
+    if (match) match.used = true;
+    return match || null;
+  };
+  const exact = next.map((n) =>
+    take(previous.find((p) => !p.used && isSameCategory(p.about, n) && p.about.sub === n.sub))
+  );
+  return next.map((n, i) => {
+    const match = exact[i] || take(previous.find((p) => !p.used && isSameCategory(p.about, n)));
+    return match ? match.entry : null;
+  });
+}
+
 /**
  * Sub-category / division used for the R2 folder of a video, by priority:
  * 1. the matched category entry (subCategory, division, selectedSubcategory, subDivision),
@@ -498,4 +556,6 @@ module.exports = {
   findTargetAthlete,
   findTargetAthleteCategory,
   applyVideoToAthleteCategory,
+  findSlotVideoRecord,
+  matchPreviousEntries,
 };

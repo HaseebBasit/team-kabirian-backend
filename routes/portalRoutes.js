@@ -20,6 +20,7 @@ const {
   findTargetAthlete,
   findTargetAthleteCategory,
   applyVideoToAthleteCategory,
+  findSlotVideoRecord,
   stripPrivateResultFields,
   RESULT_SLOT_FIELDS,
 } = require('../utils/categoryMatcher');
@@ -153,12 +154,7 @@ const enrichRegistrationsWithCategories = async (registrations) => {
               ? item.categoryName
               : (categoryMap[id] || id);
             const resolvedSub = item.subCategory || item.selectedSubcategory || item.division || item.subDivision || ath.subCategory || 'Standard Open';
-            const cvMatch = catVideos.find(
-              (cv) =>
-                (cv.categoryIndex !== undefined && cv.categoryIndex === idx) ||
-                (id && cv.categoryId && String(cv.categoryId) === id) ||
-                (resolvedName && cv.categoryName && cleanStr(cv.categoryName) === cleanStr(resolvedName))
-            );
+            const cvMatch = findSlotVideoRecord(catVideos, rawCats, idx, resolvedName);
             const resolvedVideoUrl = item.videoUrl || altCatEntry?.videoUrl || cvMatch?.videoUrl || null;
             return {
               ...item,
@@ -179,11 +175,7 @@ const enrichRegistrationsWithCategories = async (registrations) => {
             };
           }
           const resolvedName = categoryMap[id] || id;
-          const cvMatch = catVideos.find(
-            (cv) =>
-              (cv.categoryIndex !== undefined && cv.categoryIndex === idx) ||
-              (id && cv.categoryId && String(cv.categoryId) === id)
-          );
+          const cvMatch = findSlotVideoRecord(catVideos, rawCats, idx, resolvedName);
           const resolvedVideoUrl = altCatEntry?.videoUrl || cvMatch?.videoUrl || null;
           return {
             categoryId: id,

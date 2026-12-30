@@ -9,6 +9,7 @@ const {
   cleanStr,
   findMatchedAthleteCategory,
   getMatchedSubcategoryKey,
+  matchPreviousEntries,
 } = require('../utils/categoryMatcher');
 
 const Result = require('../models/Result');
@@ -687,6 +688,16 @@ exports.updateRegistrationAthlete = async (req, res) => {
         : null;
 
     if (incomingRawList) {
+      const videoFieldsOf = (entry) =>
+        entry && typeof entry === 'object' && entry.videoUrl
+          ? {
+              videoUrl: entry.videoUrl,
+              videoProvider: entry.videoProvider || null,
+              youtubeId: entry.youtubeId || null,
+              videoStatus: entry.videoStatus || 'submitted',
+              submittedAt: entry.submittedAt || null,
+            }
+          : {};
       const normalizedCategories = [];
       for (const item of incomingRawList) {
         const rawId = typeof item === 'object' && item !== null
@@ -741,17 +752,7 @@ exports.updateRegistrationAthlete = async (req, res) => {
         );
         if (isDuplicate) continue;
 
-        const existingCatsList = [
-          ...(Array.isArray(ath.selectedCategories) ? ath.selectedCategories : []),
-          ...(Array.isArray(ath.categories) ? ath.categories : []),
-        ].filter((c) => typeof c === 'object' && c !== null && c.videoUrl);
-        const existingCatVideo =
-          (typeof item === 'object' && item !== null && item.videoUrl ? item : null) ||
-          existingCatsList.find(
-            (ec) =>
-              (resolvedId && String(ec.categoryId || ec._id || ec.id || '') === String(resolvedId)) ||
-              (resolvedName && String(ec.categoryName || ec.name || '').trim().toLowerCase() === resolvedName.toLowerCase())
-          );
+        const sentVideo = typeof item === 'object' && item !== null && item.videoUrl ? item : null;
 
         normalizedCategories.push({
           categoryId: resolvedId || undefined,
@@ -765,17 +766,18 @@ exports.updateRegistrationAthlete = async (req, res) => {
           fee: resolvedFee,
           lateFee: resolvedLateFee,
           currency: isUSD ? 'USD' : 'PKR',
-          ...(existingCatVideo
-            ? {
-                videoUrl: existingCatVideo.videoUrl,
-                videoProvider: existingCatVideo.videoProvider || null,
-                youtubeId: existingCatVideo.youtubeId || null,
-                videoStatus: existingCatVideo.videoStatus || 'submitted',
-                submittedAt: existingCatVideo.submittedAt || null,
-              }
-            : {}),
+          ...videoFieldsOf(sentVideo),
         });
       }
+
+      // The edit form does not send videos, so carry over the ones already submitted.
+      const selectedList = Array.isArray(ath.selectedCategories) ? ath.selectedCategories : [];
+      const categoryList = Array.isArray(ath.categories) ? ath.categories : [];
+      [selectedList, categoryList].forEach((previousList) => {
+        matchPreviousEntries(normalizedCategories, previousList).forEach((previous, i) => {
+          if (!normalizedCategories[i].videoUrl) Object.assign(normalizedCategories[i], videoFieldsOf(previous));
+        });
+      });
 
       if (normalizedCategories.length === 0) {
         return res.status(400).json({
