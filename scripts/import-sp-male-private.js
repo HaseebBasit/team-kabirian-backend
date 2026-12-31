@@ -4,8 +4,11 @@
  * Usage:
  *   node scripts/import-sp-male-private.js "<path to xlsx>" --dry-run   # preview, no writes
  *   node scripts/import-sp-male-private.js "<path to xlsx>"             # save the drafts
+ *   Add --tabs="SP MALE U7,SP MALE U10" to import only some of the ready tabs.
  *
- * - Only the medal positions are imported. The count / score column is never read.
+ * - Only the medal positions are imported; a count / score is never stored or printed.
+ * - Tabs in RANKED_TABS have scores but no medals from the judges yet. Their medals follow the order the judges
+ *   used in the other tabs: best scores first, Gold for P1..Pn, then Silver, 1st Bronze and 2nd Bronze.
  * - Cards are created with published: false. One card per event + category + division + pool (the same key
  *   the admin editor uses); a card that already exists is left exactly as it is, so re-runs are safe.
  * - Writes to the resultcards collection only.
@@ -25,7 +28,13 @@ const filePath = process.argv.slice(2).find((a) => !a.startsWith('--'));
 
 const CATEGORY = 'SPEED PUNCHING (MALE)';
 const READY_TABS = { 'SP MALE U7': 'Under 7', 'SP MALE U14': 'Under 14', 'SP MALE U20': 'Under 20' };
-const UNFINISHED_TABS = ['SP MALE U5', 'SP MALE U10', 'SP MALE U12', 'SP MALE O20'];
+// Ranked by score into this many pools, as the organiser asked on 2026-12-31.
+const RANKED_TABS = { 'SP MALE U10': { subCategory: 'Under 10', pools: 8 } };
+const UNFINISHED_TABS = ['SP MALE U5', 'SP MALE U12', 'SP MALE O20'];
+
+const tabsArg = process.argv.find((a) => a.startsWith('--tabs='));
+const onlyTabs = tabsArg ? tabsArg.slice('--tabs='.length).split(',').map((t) => t.trim()) : null;
+const isSelected = (name) => !onlyTabs || onlyTabs.includes(name);
 
 // The website's own flag and city detection (TypeScript; Node 22.18+ loads it directly).
 const COUNTRY_HELPER = path.join(__dirname, '../../frontend/utils/countryFlag.ts');
@@ -62,6 +71,44 @@ function readTab(tab) {
     });
 }
 
+/** Gives the athletes of a tab without medals their medal and pool by score; equal scores keep the sheet's order. */
+function rankTab(tab, { subCategory, pools }, flagged) {
+  const header = tab.rows[0]?.cells || {};
+  const scoreColumn = columnOf(header, /^(score|count)/i);
+  if (!scoreColumn) throw new Error(`Tab "${tab.name}" has no Score or COUNT column.`);
+  const scores = new Map(tab.rows.map(({ number, cells }) => [number, Number.parseFloat(cells[scoreColumn])]));
+  const scoreOf = (a) => scores.get(a.row);
+
+  const athletes = readTab(tab);
+  if (athletes.some((a) => a.marked)) {
+    throw new Error(`Tab "${tab.name}" now has medals from the judges: move it to READY_TABS instead of ranking it.`);
+  }
+  const ranked = athletes.filter((a) => scoreOf(a) > 0).sort((a, b) => scoreOf(b) - scoreOf(a));
+  const places = pools * RANKED_POSITIONS.length;
+  const last = ranked[places - 1];
+  if (last && ranked[places] && scoreOf(ranked[places]) === scoreOf(last)) {
+    ranked
+      .filter((a) => scoreOf(a) === scoreOf(last))
+      .forEach((a) =>
+        flagged.push({
+          division: subCategory,
+          row: a.row,
+          athlete: a.name,
+          team: a.team,
+          medal: ranked.indexOf(a) < places ? '2nd Bronze' : '-',
+          reason: 'equal score at the last medal place: please check',
+        })
+      );
+  }
+  return ranked.slice(0, places).map((a, i) => ({
+    ...a,
+    marked: true,
+    position: RANKED_POSITIONS[Math.floor(i / pools)],
+    medalText: RANKED_POSITIONS[Math.floor(i / pools)],
+    pool: (i % pools) + 1,
+  }));
+}
+
 /** Turns the marked athletes of one division into cards; whatever cannot be placed goes to `flagged`. */
 function buildCards(subCategory, athletes, flagged) {
   const flag = (a, reason) =>
@@ -95,12 +142,22 @@ async function run() {
   const { detectCountry, detectCity } = await import(pathToFileURL(COUNTRY_HELPER).href);
 
   const tabs = new Map(readXlsx(filePath).map((tab) => [tab.name.trim(), tab]));
-  for (const name of [...Object.keys(READY_TABS), ...UNFINISHED_TABS]) {
+  for (const name of onlyTabs || []) {
+    if (!(name in READY_TABS) && !(name in RANKED_TABS)) throw new Error(`"${name}" is not a tab this script can import.`);
+  }
+  for (const name of [...Object.keys(READY_TABS), ...Object.keys(RANKED_TABS), ...UNFINISHED_TABS]) {
     if (!tabs.has(name)) throw new Error(`Tab "${name}" is not in the file. Tabs: ${[...tabs.keys()].join(', ')}`);
   }
 
   const flagged = [];
-  const cards = Object.entries(READY_TABS).flatMap(([name, subCategory]) => buildCards(subCategory, readTab(tabs.get(name)), flagged));
+  const cards = [
+    ...Object.entries(READY_TABS)
+      .filter(([name]) => isSelected(name))
+      .flatMap(([name, subCategory]) => buildCards(subCategory, readTab(tabs.get(name)), flagged)),
+    ...Object.entries(RANKED_TABS)
+      .filter(([name]) => isSelected(name))
+      .flatMap(([name, rule]) => buildCards(rule.subCategory, rankTab(tabs.get(name), rule, flagged), flagged)),
+  ];
 
   await mongoose.connect(process.env.MONGODB_URI, { serverSelectionTimeoutMS: 20000, autoIndex: false });
   const db = mongoose.connection.db;
