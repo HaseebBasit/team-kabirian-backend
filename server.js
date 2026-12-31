@@ -17,6 +17,7 @@ const adminRoutes = require('./routes/adminRoutes');
 const uploadRoutes = require('./routes/uploadRoutes');
 const adminController = require('./controllers/adminController');
 const { getPublicResultCards } = require('./controllers/resultCardController');
+const { getPublicStandings } = require('./controllers/standingsController');
 const leadRoutes = require('./routes/leadRoutes');
 const publicRoutes = require('./routes/publicRoutes');
 const { protect, adminOnly } = require('./middlewares/authMiddleware');
@@ -151,6 +152,7 @@ app.use('/api/v1/public', publicRoutes);
 // Global Results Aliases
 app.get('/api/v1/results', adminController.getPublicResults);
 app.get('/api/v1/results/cards', getPublicResultCards);
+app.get('/api/v1/results/standings', getPublicStandings);
 app.post('/api/v1/results', protect, adminOnly, adminController.assignResult);
 app.put('/api/v1/results/:id/toggle-publish', protect, adminOnly, adminController.toggleResultPublish);
 

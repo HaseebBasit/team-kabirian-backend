@@ -2,12 +2,10 @@ const mongoose = require('mongoose');
 const Event = require('../models/Event');
 const ResultCard = require('../models/ResultCard');
 const { cleanStr } = require('../utils/categoryMatcher');
+const { fromPublicCache, clearPublicCache } = require('../utils/publicCache');
 const { RANKED_POSITIONS, MAX_POOLS, normalizePosition, parsePool } = require('../utils/resultPositions');
 
 const PUBLIC_EVENT_STATUSES = ['upcoming', 'live', 'closed', 'ended'];
-// The public list is polled by every visitor: keep it in memory briefly instead of re-reading Atlas.
-const PUBLIC_CACHE_MS = 30 * 1000;
-let publicCache = { at: 0, promise: null };
 
 const isObjectId = (val) => typeof val === 'string' && /^[a-f\d]{24}$/i.test(val);
 const badRequest = (res, message) => res.status(400).json({ success: false, message });
@@ -111,7 +109,7 @@ exports.saveResultCard = async (req, res) => {
       if (err?.code !== 11000) throw err;
       card = await save(); // two admins created the same card at once: update the one that won
     }
-    publicCache = { at: 0, promise: null };
+    clearPublicCache();
 
     return res.status(200).json({
       success: true,
@@ -120,6 +118,63 @@ exports.saveResultCard = async (req, res) => {
     });
   } catch (error) {
     console.error('saveResultCard Error:', error);
+    return res.status(500).json({ success: false, message: 'Server error. Please try again.' });
+  }
+};
+
+/** Filter for the cards of a bulk request, or { error }. */
+function parseBulkTarget(body) {
+  if (body.cardIds !== undefined) {
+    const valid = Array.isArray(body.cardIds) && body.cardIds.length > 0 && body.cardIds.length <= 200;
+    if (!valid || !body.cardIds.every(isObjectId)) return { error: 'Choose the result cards to publish.' };
+    return { matches: { _id: { $in: body.cardIds.map((id) => new mongoose.Types.ObjectId(id)) } }, belongs: () => true };
+  }
+
+  const category = cleanText(body.category, 150);
+  const subCategory = cleanText(body.subCategory, 150);
+  if (!isObjectId(body.eventId)) return { error: 'A valid eventId is required.' };
+  if (!category || !subCategory) return { error: 'Category and sub-category are required.' };
+  const pool = parsePool(body.pool);
+  if (Number.isNaN(pool)) return { error: `Pool must be between 1 and ${MAX_POOLS}.` };
+  return {
+    matches: { eventId: new mongoose.Types.ObjectId(body.eventId), ...(pool ? { pool } : {}) },
+    belongs: (card) =>
+      (card.categoryId === category || cleanStr(card.categoryName) === cleanStr(category)) &&
+      cleanStr(card.subCategory) === cleanStr(subCategory),
+  };
+}
+
+// ==========================================
+// POST /admin/result-cards/bulk-publish — put the draft cards of one division on the website
+// Body: { cardIds: [...] } or { eventId, category (name or id), subCategory, pool? }
+// ==========================================
+exports.bulkPublishResultCards = async (req, res) => {
+  try {
+    const { matches, belongs, error } = parseBulkTarget(req.body || {});
+    if (error) return badRequest(res, error);
+
+    const drafts = (
+      await ResultCard.find({ ...matches, published: false }).select('categoryId categoryName subCategory rows.name').lean()
+    ).filter(belongs);
+    const ids = drafts.filter((card) => card.rows.length > 0).map((card) => card._id);
+    const empty = drafts.length - ids.length;
+    if (ids.length === 0) {
+      return badRequest(res, empty ? 'These drafts have no winners yet.' : 'There are no draft cards to publish here.');
+    }
+
+    // The winners are checked again, in case another admin emptied a card in the meantime.
+    await ResultCard.updateMany({ _id: { $in: ids }, 'rows.0': { $exists: true } }, { $set: { published: true } });
+    clearPublicCache();
+    const published = await ResultCard.find({ _id: { $in: ids }, published: true }).distinct('_id');
+    return res.status(200).json({
+      success: true,
+      message:
+        `${published.length} result ${published.length === 1 ? 'card' : 'cards'} published on the website.` +
+        (empty ? ` ${empty} without winners stayed private.` : ''),
+      data: { publishedIds: published },
+    });
+  } catch (error) {
+    console.error('bulkPublishResultCards Error:', error);
     return res.status(500).json({ success: false, message: 'Server error. Please try again.' });
   }
 };
@@ -153,14 +208,7 @@ exports.getPublicResultCards = async (req, res) => {
     const { eventId } = req.query;
     if (eventId !== undefined && !isObjectId(eventId)) return badRequest(res, 'Invalid event ID.');
 
-    if (!publicCache.promise || Date.now() - publicCache.at > PUBLIC_CACHE_MS) {
-      const entry = { at: Date.now(), promise: loadPublicCards() };
-      entry.promise.catch(() => {
-        if (publicCache === entry) publicCache = { at: 0, promise: null };
-      });
-      publicCache = entry;
-    }
-    const all = await publicCache.promise;
+    const all = await fromPublicCache('cards', loadPublicCards);
     const data = eventId ? all.filter((card) => String(card.event._id) === eventId.toLowerCase()) : all;
     return res.status(200).json({ success: true, count: data.length, data });
   } catch (error) {

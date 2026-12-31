@@ -6,10 +6,13 @@ const {
   getPublicResultsForEvent,
 } = require('../controllers/publicController');
 const { getPublicResultCards } = require('../controllers/resultCardController');
+const { getPublicStandings } = require('../controllers/standingsController');
 
 router.get('/results', getPublicResults);
 router.get('/results/events', getPublicResultEvents);
-router.get('/results/cards', getPublicResultCards); // must stay above /results/:eventId
+// These two must stay above /results/:eventId
+router.get('/results/cards', getPublicResultCards);
+router.get('/results/standings', getPublicStandings);
 router.get('/results/:eventId', getPublicResultsForEvent);
 
 module.exports = router;

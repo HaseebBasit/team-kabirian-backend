@@ -4,6 +4,7 @@ const adminController = require('../controllers/adminController');
 const eventController = require('../controllers/eventController');
 const categoryController = require('../controllers/categoryController');
 const resultCardController = require('../controllers/resultCardController');
+const standingsController = require('../controllers/standingsController');
 const { protect, adminOnly } = require('../middlewares/authMiddleware');
 
 // 0. EVENT MANAGEMENT (ADMIN)
@@ -87,6 +88,13 @@ router.post('/results/rank-pool', protect, adminOnly, adminController.rankPoolRe
 // 5A. RESULT CARDS (finalised podium card per division / pool, shown on the public Results page)
 router.get('/result-cards', protect, adminOnly, resultCardController.getAdminResultCards);
 router.post('/result-cards', protect, adminOnly, resultCardController.saveResultCard);
+router.post('/result-cards/bulk-publish', protect, adminOnly, resultCardController.bulkPublishResultCards);
+
+// 5A-2. OVERALL TEAM STANDINGS, PODIUM ANNOUNCEMENT AND TEAM PROFILES (city, flag, coach)
+router.get('/standings', protect, adminOnly, standingsController.getAdminStandings);
+router.put('/standings/settings', protect, adminOnly, standingsController.saveStandingsSettings);
+router.get('/team-profiles', protect, adminOnly, standingsController.getTeamProfiles);
+router.put('/team-profiles', protect, adminOnly, standingsController.saveTeamProfile);
 
 // 5B. POOLS (split a large category / division into pools)
 router.post('/pools/auto-split', protect, adminOnly, adminController.autoSplitPools);

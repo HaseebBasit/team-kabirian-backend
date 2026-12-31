@@ -27,6 +27,9 @@ const registrationSchema = new mongoose.Schema(
     userId: { type: mongoose.Schema.Types.Mixed, ref: 'User', required: true },
 
     teamName: { type: String },
+    // Set from the organiser's city list (scripts/import-team-cities.js)
+    teamCity: { type: String },
+    countryCode: { type: String },
     coachName: { type: String },
     coachPhone: { type: String },
     coachEmail: { type: String },

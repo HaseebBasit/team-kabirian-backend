@@ -17,8 +17,9 @@ exports.getUploadSignature = (req, res) => {
       Video: 'kabirians/videos',
       Cover: 'kabirians/covers',
       RuleBook: 'kabirians/rulebooks',
+      CoachPhoto: 'kabirians/coaches',
     };
-    const adminOnlyTypes = ['Cover', 'RuleBook', 'Video'];
+    const adminOnlyTypes = ['Cover', 'RuleBook', 'Video', 'CoachPhoto'];
     const isAdminUser = String(req.user?.role || '').toLowerCase() === 'admin';
 
     if (!folders[uploadType]) {

@@ -5,6 +5,7 @@ const Registration = require('../models/Registration');
 const { findRegistrations } = require('../utils/registrationCache');
 const Result = require('../models/Result');
 const ResultCard = require('../models/ResultCard');
+const OverallPodium = require('../models/OverallPodium');
 const {
   cleanStr,
   findMatchedAthleteCategory,
@@ -802,6 +803,7 @@ exports.deleteEvent = async (req, res) => {
     await Registration.deleteMany({ eventId });
     await Result.deleteMany({ eventId });
     await ResultCard.deleteMany({ eventId });
+    await OverallPodium.deleteMany({ eventId });
     return res.status(200).json({
       success: true,
       message: 'Tournament and linked records deleted successfully.',
