@@ -5,19 +5,19 @@ const Registration = require('../models/Registration');
 const ResultCard = require('../models/ResultCard');
 const TeamProfile = require('../models/TeamProfile');
 const { fromPublicCache, clearPublicCache } = require('../utils/publicCache');
-const { computeStandings, resolvePodium } = require('../utils/standings');
+const { PODIUM_SIZE, computeStandings, resolvePodium } = require('../utils/standings');
 const { teamKey } = require('../utils/teamKey');
 
 const PUBLIC_EVENT_STATUSES = ['upcoming', 'live', 'closed', 'ended'];
-const DEFAULT_SETTINGS = { rankBy: 'medals', size: 3, overrides: [], published: false, publishedAt: null };
+const DEFAULT_SETTINGS = { rankBy: 'medals', overrides: [], published: false, publishedAt: null };
 
 const isObjectId = (val) => typeof val === 'string' && /^[a-f\d]{24}$/i.test(val);
 const badRequest = (res, message) => res.status(400).json({ success: false, message });
 const cleanText = (raw, max) => (typeof raw === 'string' ? raw.replace(/\s+/g, ' ').trim().slice(0, max) : '');
 
 const settingsOf = (doc) => {
-  const { rankBy, size, overrides, published, publishedAt } = { ...DEFAULT_SETTINGS, ...(doc || {}) };
-  return { rankBy, size, overrides, published, publishedAt };
+  const { rankBy, overrides, published, publishedAt } = { ...DEFAULT_SETTINGS, ...(doc || {}) };
+  return { rankBy, overrides: overrides.filter(({ place }) => place <= PODIUM_SIZE), published, publishedAt };
 };
 
 /** Team head of each registered team of an event, by team key; approved registrations win. */
@@ -90,7 +90,7 @@ exports.getAdminStandings = async (req, res) => {
 };
 
 /** Returns { overrides } ready to save, or { error }. */
-function parseOverrides(raw, size, standings) {
+function parseOverrides(raw, standings) {
   if (!Array.isArray(raw)) return { error: 'Podium places must be a list.' };
   const known = new Set(standings.map((team) => team.teamKey));
   const places = new Set();
@@ -99,7 +99,7 @@ function parseOverrides(raw, size, standings) {
   for (const item of raw) {
     const place = Number(item?.place);
     const key = cleanText(item?.teamKey, 200);
-    if (!Number.isInteger(place) || place < 1 || place > size) return { error: `Places go from 1 to ${size}.` };
+    if (!Number.isInteger(place) || place < 1 || place > PODIUM_SIZE) return { error: `Places go from 1 to ${PODIUM_SIZE}.` };
     if (!known.has(key)) return { error: 'Choose a team that has won a medal.' };
     if (places.has(place)) return { error: `Place ${place} is filled twice.` };
     if (teams.has(key)) return { error: 'One team cannot take two places.' };
@@ -111,8 +111,8 @@ function parseOverrides(raw, size, standings) {
 }
 
 // ==========================================
-// PUT /admin/standings/settings — ranking method, podium size, hand-picked places and the announcement
-// Body: { eventId, rankBy?, size?, overrides?: [{ place, teamKey }], published? }
+// PUT /admin/standings/settings — ranking method, hand-picked places and the announcement
+// Body: { eventId, rankBy?, overrides?: [{ place, teamKey }], published? }
 // ==========================================
 exports.saveStandingsSettings = async (req, res) => {
   try {
@@ -129,17 +129,10 @@ exports.saveStandingsSettings = async (req, res) => {
       if (!['medals', 'points'].includes(body.rankBy)) return badRequest(res, 'Rank by medals or by points.');
       update.rankBy = body.rankBy;
     }
-    if (body.size !== undefined) {
-      if (![3, 5].includes(body.size)) return badRequest(res, 'The podium holds 3 or 5 teams.');
-      update.size = body.size;
-    }
-    const size = update.size ?? current.settings.size;
     if (body.overrides !== undefined) {
-      const { overrides, error } = parseOverrides(body.overrides, size, current.all.standings);
+      const { overrides, error } = parseOverrides(body.overrides, current.all.standings);
       if (error) return badRequest(res, error);
       update.overrides = overrides;
-    } else if (update.size !== undefined) {
-      update.overrides = current.settings.overrides.filter(({ place }) => place <= size);
     }
     if (body.published !== undefined) {
       update.published = body.published === true;

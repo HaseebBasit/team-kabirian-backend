@@ -71,22 +71,24 @@ function computeStandings(cards, profiles = [], rankBy = 'medals') {
   return { standings, medalsWithoutTeam };
 }
 
+const PODIUM_SIZE = 3;
+
 /**
  * Teams on the podium, in place order: overrides first, the other places in ranking order. An override for
  * a team without medals is ignored. With overrides the table is re-ranked so that it agrees with the podium.
  * Returns { podium: [{ place, manual, ...team }], standings }.
  */
-function resolvePodium(standings, { size = 3, overrides = [] } = {}) {
+function resolvePodium(standings, { overrides = [] } = {}) {
   const byKey = new Map(standings.map((team) => [team.teamKey, team]));
   const manual = new Map();
   for (const { place, teamKey: key } of overrides) {
-    if (place <= size && byKey.has(key)) manual.set(place, byKey.get(key));
+    if (place <= PODIUM_SIZE && byKey.has(key)) manual.set(place, byKey.get(key));
   }
   const taken = new Set([...manual.values()].map((team) => team.teamKey));
   const automatic = standings.filter((team) => !taken.has(team.teamKey));
 
   const podium = [];
-  for (let place = 1; place <= size; place++) {
+  for (let place = 1; place <= PODIUM_SIZE; place++) {
     const team = manual.get(place) || automatic.shift();
     if (team) podium.push({ ...team, place, manual: manual.has(place) });
   }
@@ -104,4 +106,4 @@ function resolvePodium(standings, { size = 3, overrides = [] } = {}) {
   return { podium, standings: [...top, ...rest] };
 }
 
-module.exports = { computeStandings, resolvePodium };
+module.exports = { PODIUM_SIZE, computeStandings, resolvePodium };

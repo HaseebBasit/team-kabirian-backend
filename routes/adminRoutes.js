@@ -89,6 +89,7 @@ router.post('/results/rank-pool', protect, adminOnly, adminController.rankPoolRe
 router.get('/result-cards', protect, adminOnly, resultCardController.getAdminResultCards);
 router.post('/result-cards', protect, adminOnly, resultCardController.saveResultCard);
 router.post('/result-cards/bulk-publish', protect, adminOnly, resultCardController.bulkPublishResultCards);
+router.post('/result-cards/bulk-unpublish', protect, adminOnly, resultCardController.bulkUnpublishResultCards);
 
 // 5A-2. OVERALL TEAM STANDINGS, PODIUM ANNOUNCEMENT AND TEAM PROFILES (city, flag, coach)
 router.get('/standings', protect, adminOnly, standingsController.getAdminStandings);

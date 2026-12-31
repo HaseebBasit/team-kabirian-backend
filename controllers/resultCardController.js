@@ -126,7 +126,7 @@ exports.saveResultCard = async (req, res) => {
 function parseBulkTarget(body) {
   if (body.cardIds !== undefined) {
     const valid = Array.isArray(body.cardIds) && body.cardIds.length > 0 && body.cardIds.length <= 200;
-    if (!valid || !body.cardIds.every(isObjectId)) return { error: 'Choose the result cards to publish.' };
+    if (!valid || !body.cardIds.every(isObjectId)) return { error: 'Choose the result cards first.' };
     return { matches: { _id: { $in: body.cardIds.map((id) => new mongoose.Types.ObjectId(id)) } }, belongs: () => true };
   }
 
@@ -175,6 +175,32 @@ exports.bulkPublishResultCards = async (req, res) => {
     });
   } catch (error) {
     console.error('bulkPublishResultCards Error:', error);
+    return res.status(500).json({ success: false, message: 'Server error. Please try again.' });
+  }
+};
+
+// ==========================================
+// POST /admin/result-cards/bulk-unpublish — take live cards off the website; they stay saved as private drafts
+// Body: the same as bulk-publish
+// ==========================================
+exports.bulkUnpublishResultCards = async (req, res) => {
+  try {
+    const { matches, belongs, error } = parseBulkTarget(req.body || {});
+    if (error) return badRequest(res, error);
+
+    const live = await ResultCard.find({ ...matches, published: true }).select('categoryId categoryName subCategory').lean();
+    const ids = live.filter(belongs).map((card) => card._id);
+    if (ids.length === 0) return badRequest(res, 'There are no live cards to move here.');
+
+    await ResultCard.updateMany({ _id: { $in: ids } }, { $set: { published: false } });
+    clearPublicCache();
+    return res.status(200).json({
+      success: true,
+      message: `${ids.length} result ${ids.length === 1 ? 'card' : 'cards'} moved to private. The website no longer shows ${ids.length === 1 ? 'it' : 'them'}.`,
+      data: { unpublishedIds: ids },
+    });
+  } catch (error) {
+    console.error('bulkUnpublishResultCards Error:', error);
     return res.status(500).json({ success: false, message: 'Server error. Please try again.' });
   }
 };
